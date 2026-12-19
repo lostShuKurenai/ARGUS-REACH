@@ -1,5 +1,9 @@
 # Session Checkpoint — NRL_ARGUS
 
+## 2026-12-19 — P28 Milestone 4A
+
+The operator verified the V4 cursor and confirmation workflow before Milestone 4A. Git checkpoint `3ae951b` preserves that state. Milestone 4A separates display clamping from hit testing, fixes Eye Lab camera status, and shows the remaining confirmation time. See the [webcam check](docs/STABLE_V4_GAZE_VERIFICATION.md#milestone-4a-boundary-and-camera-check).
+
 ## 2026-12-19 — Stable P28 V4 interaction checkpoint
 
 The operator physically confirmed better V4 cursor movement on the restored P28 candidate. Checkpoint `0f6dca3` and the complete pre-edit archive preserve that baseline. The shared gaze controller now requires a separate, fresh confirmation dwell and resets pending interaction on timeout, tracking loss or cancellation. Eye Lab and Assist add opt-in no-dispatch simulation and the optional steady cursor filter preset. Webcam validation of these changes is pending. See [Stable V4 webcam verification](docs/STABLE_V4_GAZE_VERIFICATION.md).

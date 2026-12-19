@@ -1,5 +1,9 @@
 # Project Progress — NRL_ARGUS
 
+## 2026-12-19 — P28 Milestone 4A
+
+Milestone 4A keeps the patient cursor inside the active layout and keeps invalid or off-layout gaze from extending dwell. Eye Lab now reports capture separately from gaze tracking. The original V4 pipeline, Ridge calibration and cursor filter are preserved. The [webcam check](docs/STABLE_V4_GAZE_VERIFICATION.md#milestone-4a-boundary-and-camera-check) covers the remaining physical validation.
+
 ## 2026-12-19 — Stable P28 V4 gaze interaction
 
 The working model, features, camera path and default filter remain the P28 baseline. Assist retains independent calibration approval for real requests. The revised confirmation sequence and the existing horizontal Reach layout can be rehearsed with the new no-dispatch mode. [Webcam commands and camera guidance](docs/STABLE_V4_GAZE_VERIFICATION.md) cover the remaining physical comparison.

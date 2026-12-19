@@ -10,6 +10,8 @@ import struct
 import sys
 from typing import Any, Optional
 
+from src.camera.base import CameraFrame
+
 _NODE = re.compile(r"video(\d+)$")
 _QUERYCAP = 0x80685600  # _IOR('V', 0, struct v4l2_capability), Linux x86-64 and ARM64
 _CAPABILITY = struct.Struct("=16s32s32s6I")
@@ -165,3 +167,24 @@ def camera_label(camera: Any) -> str:
     meas_fps = float(getattr(camera, "measured_fps", 0.0) or 0.0)
     status = "CAPTURING" if camera.connected else "OFFLINE"
     return f"{status} | {device.name} {width}x{height} cfg {cfg_fps:.1f} / meas {meas_fps:.1f} FPS | {device.source}"
+
+
+def capture_is_recent(capture_s: Optional[float], now_s: float) -> bool:
+    """Use the same freshness window for the gaze cursor and capture indicator."""
+    return capture_s is not None and 0.0 <= now_s - capture_s <= 0.20
+
+
+def camera_capture_indicator(
+    frame: Optional[CameraFrame], *, enabled: bool, opened: bool, now_s: float,
+    last_invalid_s: Optional[float] = None,
+) -> str:
+    """Describe capture independently of whether gaze inference found a face."""
+    if not enabled:
+        return "CAMERA DISABLED"
+    if not opened or (frame is not None and not frame.is_valid):
+        return "CAMERA OFFLINE"
+    if last_invalid_s is not None and (frame is None or frame.timestamp_s <= last_invalid_s):
+        return "CAMERA OFFLINE"
+    if frame is not None and capture_is_recent(frame.timestamp_s, now_s):
+        return "CAMERA ACTIVE"
+    return "CAMERA WAITING"

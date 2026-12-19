@@ -1,6 +1,7 @@
 """Shared OpenCV resizable preview window and crisp HUD overlay helpers."""
 
 from dataclasses import dataclass
+import math
 import re
 import subprocess
 from typing import Iterable, Optional, Sequence, Tuple
@@ -12,6 +13,20 @@ from src.ui.brand import BLACK, LINE, TEXT, bgr
 
 DEFAULT_PREVIEW_WIDTH = 1200
 DEFAULT_PREVIEW_HEIGHT = 900
+
+
+def inset_cursor_center(
+    center: Tuple[float, float], bounds: Tuple[int, int, int, int], extent: int,
+) -> Optional[Tuple[int, int]]:
+    """Keep a rendered cursor, including its stroke, inside inclusive canvas bounds."""
+    x, y = center
+    left, top, right, bottom = bounds
+    if not (math.isfinite(x) and math.isfinite(y)) or right - left < 2 * extent or bottom - top < 2 * extent:
+        return None
+    return (
+        min(right - extent, max(left + extent, round(x))),
+        min(bottom - extent, max(top + extent, round(y))),
+    )
 
 
 def detect_screen_size() -> Optional[Tuple[int, int]]:

@@ -21,8 +21,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.camera.devices import add_camera_arguments, camera_label
-from src.camera.display import fit_canvas_text
+from src.camera.devices import add_camera_arguments, camera_capture_indicator, camera_label, capture_is_recent
+from src.camera.display import fit_canvas_text, inset_cursor_center
 from src.ui import brand
 from src.runtime import LatestFrameSlot
 from src.ui.brand import bgr
@@ -79,6 +79,7 @@ from src.gaze.screen_calibration import (
 from src.iot.patient_ui import (
     REACH_LAYOUTS,
     PatientCommunicationController,
+    gaze_inside_screen,
     overlay_pip_preview,
     render_calibration_target_overlay,
     render_patient_communication_screen,
@@ -209,13 +210,20 @@ def render_eye_diagnostic_canvas(
         cv2.drawMarker(canvas, (ax, ay), (0, 0, 255), cv2.MARKER_CROSS, 18, 2)
 
     # Raw calibrated cursor (small magenta dot) + Smoothed cursor (cyan ring + dwell arc)
-    if raw_screen_xy is not None:
+    if raw_screen_xy is not None and all(math.isfinite(axis) for axis in raw_screen_xy):
         rxp = vx1 + int(round(max(0.0, min(1.0, raw_screen_xy[0])) * vw))
         ryp = vy1 + int(round(max(0.0, min(1.0, raw_screen_xy[1])) * vh))
         cv2.circle(canvas, (rxp, ryp), 5, (255, 80, 220), -1, cv2.LINE_AA)
+    cursor_center = None
     if cursor_xy is not None:
-        cx_px = vx1 + int(round(max(0.0, min(1.0, cursor_xy[0])) * vw))
-        cy_px = vy1 + int(round(max(0.0, min(1.0, cursor_xy[1])) * vh))
+        cursor_center = inset_cursor_center(
+            (vx1 + cursor_xy[0] * vw, vy1 + cursor_xy[1] * vh),
+            (vx1 + round(0.04 * vw), vy1 + round(0.05 * vh),
+             vx1 + round(0.96 * vw), vy1 + round(0.95 * vh)),
+            23,
+        )
+    if cursor_center is not None and tracking_state in ("ACTIVE", "BLINK_HOLD", "OUTSIDE_SCREEN"):
+        cx_px, cy_px = cursor_center
         col_c = (0, 255, 255) if tracking_state == "ACTIVE" else (0, 165, 255)
         cv2.circle(canvas, (cx_px, cy_px), 13, col_c, 3, cv2.LINE_AA)
         cv2.circle(canvas, (cx_px, cy_px), 4, (0, 255, 180), -1, cv2.LINE_AA)
@@ -537,10 +545,10 @@ def run_eye_diagnostic(
     dwell_tile: Optional[str] = None
     dwell_elapsed = 0.0
     last_confirmed = "None"
-    last_t = time.monotonic()
     step_idx = 0
     had_frame = False
     last_selection_capture_s: Optional[float] = None
+    last_diagnostic_capture_s: Optional[float] = None
 
     use_slot = cam_ok and (not injected_camera) and camera is not None
     slot: Optional[LatestFrameSlot] = LatestFrameSlot(camera) if use_slot else None
@@ -550,8 +558,6 @@ def run_eye_diagnostic(
         while args.max_frames is None or step_idx < args.max_frames:
             step_idx += 1
             now_s = time.monotonic()
-            dt_s = max(0.005, min(now_s - last_t, 0.25))
-            last_t = now_s
             frame: Optional[CameraFrame] = (
                 (slot.take_latest() if slot is not None else camera.read())
                 if (camera is not None and cam_ok)
@@ -590,6 +596,7 @@ def run_eye_diagnostic(
             gaze_dir_txt = "UNKNOWN"
             yp: Optional[Tuple[float, float]] = None
             raw_xy: Optional[Tuple[float, float]] = None
+            mapped_xy: Optional[Tuple[float, float]] = None
             cursor_xy: Optional[Tuple[float, float]] = None
             track_state = "TRACKING_LOST"
             track_conf = 0.0
@@ -834,14 +841,15 @@ def run_eye_diagnostic(
                     if feat_vec is not None:
                         if active_cal is not None and len(feat_vec) == active_cal.input_dim:
                             p = active_cal.predict(feat_vec[None, ...])[0]
-                            raw_xy = (float(p[0]), float(p[1]))
-                            if cal_mode == "DISCRETE_4_QUADRANT":
+                            mapped_xy = (float(p[0]), float(p[1]))
+                            if all(math.isfinite(axis) for axis in mapped_xy):
+                                raw_xy = mapped_xy
+                            if cal_mode == "DISCRETE_4_QUADRANT" and gaze_inside_screen(raw_xy):
                                 _, raw_xy = snap_to_four_quadrant_tile(raw_xy)
                         elif yp is not None:
-                            raw_xy = (
-                                max(0.0, min(1.0, 0.5 + float(yp[0]) / 0.16)),
-                                max(0.0, min(1.0, 0.5 - float(yp[1]) / 0.14)),
-                            )
+                            mapped_xy = (0.5 + float(yp[0]) / 0.16, 0.5 - float(yp[1]) / 0.14)
+                            if all(math.isfinite(axis) for axis in mapped_xy):
+                                raw_xy = tuple(max(0.0, min(1.0, axis)) for axis in mapped_xy)
                     cursor_xy, track_state = smoother.update(
                         raw_xy,
                         face_detected=bool(f_res.face_detected),
@@ -853,30 +861,59 @@ def run_eye_diagnostic(
                     if cursor_xy is not None:
                         cursor_hist.append(cursor_xy)
 
-            # Hover / Dwell: shared PatientCommunicationController in focus4/horizontal2, 4-tile pad in diagnostic
+            ui_now_s = time.monotonic()
+            capture_s = frame.timestamp_s if frame is not None and frame.is_valid else None
+            if not capture_is_recent(capture_s, ui_now_s) or (
+                track_state == "ACTIVE" and not patient_ui.min_gaze_confidence <= track_conf <= 1.0
+            ):
+                cursor_xy = None
+                track_state = "TRACKING_LOST"
+            if cursor_xy is not None and patient_ui.layout_mode == "reach_horizontal":
+                cursor_xy = (cursor_xy[0], 0.5)
+            selection_xy = cursor_xy
+            if track_state == "ACTIVE":
+                if patient_ui.layout_mode == "diagnostic":
+                    if not (gaze_inside_screen(mapped_xy) and gaze_inside_screen(cursor_xy)):
+                        selection_xy = None
+                else:
+                    selection_xy = patient_ui.gaze_hit_test_position(cursor_xy, mapped_xy)
+                if selection_xy is None:
+                    track_state = "OUTSIDE_SCREEN"
+
+            # Dwell uses the original normalized point, independent of cursor drawing.
             hovered_tile = None
             if patient_ui.layout_mode in ("focus4", "horizontal2", "paginated9", *REACH_LAYOUTS):
-                last_selection_capture_s = frame.timestamp_s if frame is not None and frame.is_valid else None
-                selection_xy = cursor_xy
-                if selection_xy is not None and patient_ui.layout_mode == "reach_horizontal":
-                    selection_xy = (selection_xy[0], 0.5)
+                last_selection_capture_s = capture_s
                 patient_ui.step_gaze_observation(
                     selection_xy,
                     tracking_state=track_state,
                     capture_s=last_selection_capture_s,
-                    now_s=time.monotonic(),
+                    now_s=ui_now_s,
                     confidence=track_conf,
                 )
                 hovered_tile = patient_ui.hovered_label
                 if patient_ui.active_request_type and patient_ui.active_request_type != "None":
                     last_confirmed = f"{patient_ui.active_request_type} @ {patient_ui.active_request_timestamp or time.strftime('%H:%M:%S')}"
             else:
-                if cursor_xy is not None:
+                dwell_dt = 0.0
+                if track_state == "ACTIVE" and capture_s is not None:
+                    if last_diagnostic_capture_s is not None:
+                        elapsed = capture_s - last_diagnostic_capture_s
+                        if elapsed > 0.15:
+                            dwell_tile = None
+                            dwell_elapsed = 0.0
+                        elif elapsed > 0.0:
+                            dwell_dt = elapsed
+                    if last_diagnostic_capture_s is None or capture_s > last_diagnostic_capture_s:
+                        last_diagnostic_capture_s = capture_s
+                else:
+                    last_diagnostic_capture_s = None
+                if selection_xy is not None:
                     for lbl, x1n, y1n, x2n, y2n in FOUR_LAB_TILES:
-                        if x1n <= cursor_xy[0] <= x2n and y1n <= cursor_xy[1] <= y2n:
+                        if x1n <= selection_xy[0] <= x2n and y1n <= selection_xy[1] <= y2n:
                             hovered_tile = lbl
                             break
-                if not selection_allowed or track_state == "TRACKING_LOST":
+                if not selection_allowed or track_state not in ("ACTIVE", "BLINK_HOLD"):
                     dwell_tile = None
                     dwell_elapsed = 0.0
                 elif track_state == "ACTIVE" and hovered_tile is not None:
@@ -884,7 +921,7 @@ def run_eye_diagnostic(
                         dwell_tile = hovered_tile
                         dwell_elapsed = 0.0
                     else:
-                        dwell_elapsed += dt_s
+                        dwell_elapsed += dwell_dt
                         if dwell_elapsed >= patient_ui.dwell_seconds:
                             last_confirmed = f"{hovered_tile} @ {time.strftime('%H:%M:%S')}"
                             if guided_active and hovered_tile == guided_test_targets[guided_idx][0]:
@@ -923,12 +960,15 @@ def run_eye_diagnostic(
                         width=disp_w,
                         height=disp_h,
                         cursor_xy=cursor_xy,
-                        raw_cursor_xy=raw_xy,
+                        raw_cursor_xy=mapped_xy,
                         tracking_state=track_state,
                         input_mode="EYE_LAB",
                         eye_state_txt=eye_state_txt,
                         viewport_transform=xform,
                         camera_preview=(frame.data if frame is not None and frame.is_valid else None),
+                        camera_indicator=camera_capture_indicator(
+                            frame, enabled=not args.no_camera, opened=cam_ok, now_s=ui_now_s,
+                        ),
                         show_pip=(patient_ui.show_pip and cal_overlay is None),
                     )
                     if cal_overlay is not None:
@@ -955,7 +995,7 @@ def run_eye_diagnostic(
                         fallback_active=gaze_eng.fallback_active,
                         fallback_reason=gaze_eng.last_error if gaze_eng.fallback_active else None,
                         yaw_pitch_rad=yp,
-                        raw_screen_xy=raw_xy,
+                        raw_screen_xy=mapped_xy,
                         cursor_xy=cursor_xy,
                         active_target_xy=target_xy,
                         tracking_state=track_state,

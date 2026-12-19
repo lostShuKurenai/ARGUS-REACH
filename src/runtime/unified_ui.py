@@ -270,6 +270,7 @@ def render_unified_argus_frame(
     viewport_transform: Optional[DisplayViewportTransform] = None,
     camera_status: str = "",
     patient_camera_active: bool = False,
+    patient_camera_indicator: Optional[str] = None,
     gaze_detail: str = "",
 ) -> np.ndarray:
     """Render active section (Communication, Mobility Sim, or Diagnostics) + navigation bar."""
@@ -353,6 +354,7 @@ def render_unified_argus_frame(
             top_inset_px=inset_px,
             warning_banner_text=warn_txt,
             camera_active=patient_camera_active,
+            camera_indicator=patient_camera_indicator,
         )
 
         # Hide webcam preview and technical diagnostics in focus4 / horizontal2 unless PiP [I] is explicitly enabled

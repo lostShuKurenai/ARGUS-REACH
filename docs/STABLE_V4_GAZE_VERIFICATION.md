@@ -58,3 +58,18 @@ The optional `steady` preset changes only the post-mapping One Euro filter param
 - The final suite passed 250 of 269 tests. All 19 remaining results matched the untouched backup. The sandbox blocked 17 localhost socket tests. Two legacy tests expected a historical geometric calibration file or the 4,200-record hand dataset, neither of which was part of this candidate.
 - The inherited suite includes a disposable random-data trainer smoke test. The V4, V1 and Hand V2 deployment weights remained byte-for-byte identical to the backup.
 - Python compilation, launcher syntax checks and the headless V4 Eye Lab and Assist launches passed. The Assist smoke reported Care disabled, communication-only and physical output STOP. There was no webcam device in this environment.
+
+## Milestone 4A boundary and camera check
+
+The visual cursor follows the current target grid. The renderer insets it by its full stroke and dwell-ring radius. Confirm/Cancel, horizontal mode, and the separate Controls tile supply their own active bounds. A warning-colored cursor can be held against a visual boundary while gaze is outside the target region. The target hit test uses the measured and filtered gaze separately from this rendering. Non-finite coordinates, saturated screen edges, stale captures, and invalid tracking contribute no dwell. Eye Lab and Assist diagnostics still show the mapped coordinates and raw angles. The historical Ridge mapping retains its own output clipping.
+
+A reproducible Eye Lab reporting fault left the Reach screen's camera flag at its default even when frames were arriving. Fresh capture now shows **CAMERA ACTIVE** independently of face tracking. An open stream without current frames shows **CAMERA WAITING**. A failed capture shows **CAMERA OFFLINE**. A no-camera launch shows **CAMERA DISABLED**. The underlying camera capture and reconnect logic is unchanged.
+
+Use the simulation launch above and check these cases on the same webcam:
+
+1. Look above, below, and beyond the grid. Verify the cursor and dwell ring stay within the active region and edge holds do not fill dwell unless the measured gaze is genuinely inside a target.
+2. Open confirmation, look away from the original target, and complete a separate dwell. Watch the displayed time remaining. The eight-second timeout and 1.5-second dwells are unchanged. Repeat with the horizontal layout, then resize or switch fullscreen and accept a fresh calibration if prompted.
+3. Look away until face tracking disappears. If images are still arriving, the badge should remain **CAMERA ACTIVE** while the gaze cursor disappears. If you retry with the camera disconnected or open the app without a camera, check that the badge reflects that state.
+4. If you want a jitter comparison, rerun the same test with the existing `--cursor-smoothing steady` option. The default is still the historical filter. Intermittent confirmation timeouts still need a live reproduction to identify their trigger.
+
+Milestone 4A verification passed 33 targeted tests, including rendered bounds, saturated and stale gaze, live camera status during face loss, simulated confirmation, and the existing P28 Assist recovery cases. Python compilation, launcher syntax checks, and headless V4 Eye Lab and Assist startup passed. All 27 restored model and task artifacts matched the recovery manifest. No webcam device was available for this run.

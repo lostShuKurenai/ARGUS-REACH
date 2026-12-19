@@ -4,6 +4,7 @@ import argparse
 from collections import deque
 import getpass
 import json
+import math
 import random
 from pathlib import Path
 import resource
@@ -19,7 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.camera.devices import add_camera_arguments, camera_label
+from src.camera.devices import add_camera_arguments, camera_capture_indicator, camera_label, capture_is_recent
 from src.camera import (
     CameraFrame,
     CameraSource,
@@ -94,7 +95,7 @@ from src.gaze.screen_calibration import (
 from src.hand import DEFAULT_HAND_MODEL_PATH, HandGestureLabel, HandLandmarkerConfig, MediaPipeHandLandmarker
 from src.hand.classifier import HandClassifierConfig, HandGestureClassifier
 from src.hand.model import DEFAULT_V2_SELECTED_CHECKPOINT_PATH
-from src.iot.patient_ui import REACH_LAYOUTS
+from src.iot.patient_ui import REACH_LAYOUTS, gaze_inside_screen
 from src.iot.reach_calibration import (
     REACH_VALIDATION_TARGETS, REACH_HORIZONTAL_VALIDATION_TARGETS, reach_layout_approvals,
 )
@@ -1013,12 +1014,14 @@ def run_argus(
     cal_last_frame_id = -1
     cal_paused = False
     last_diag_log_s = -1e9
+    last_capture_frame: Optional[CameraFrame] = None
     try:
         while args.max_frames is None or step_idx < args.max_frames:
             now_s = time.monotonic()
             dt_s = max(0.005, min(now_s - last_t, 0.25))
 
             frame: Optional[CameraFrame] = None
+            captured: Optional[CameraFrame] = None
             obs_now = None
             if gaze_worker is not None:
                 gaze_worker.set_active(ctrl.app_mode in (AppMode.COMMUNICATION, AppMode.DIAGNOSTICS))
@@ -1057,6 +1060,11 @@ def run_argus(
                     frame_id=step_idx + 1,
                     status=CameraStatus.OK,
                 )
+            newest_capture = captured if captured is not None else frame
+            if newest_capture is not None and (
+                last_capture_frame is None or newest_capture.timestamp_s >= last_capture_frame.timestamp_s
+            ):
+                last_capture_frame = newest_capture
             step_idx += 1
             last_t = now_s
             if not args.no_camera and (frame is None or not frame.is_valid):
@@ -1654,6 +1662,7 @@ def run_argus(
                         last_cursor_xy, last_track_state = None, "CALIBRATING"
                     else:
                         raw_xy = None
+                        mapped_xy = None
                         discrete_mode = ctrl.patient_ui.layout_mode == "reach3" and active_discrete_classifier is not None
                         discrete_snapped = discrete_mode
                         last_d4_pred = None
@@ -1673,8 +1682,10 @@ def run_argus(
                             elif not discrete_mode and active_screen_calibrator is not None and len(feat_vec) == active_screen_calibrator.input_dim:
                                 last_d4_pred = None
                                 pred = active_screen_calibrator.predict(feat_vec[None, ...])[0]
-                                raw_xy = (float(pred[0]), float(pred[1]))
-                                if discrete_quadrant_fallback and ctrl.patient_ui.layout_mode == "focus4":
+                                mapped_xy = (float(pred[0]), float(pred[1]))
+                                if all(math.isfinite(axis) for axis in mapped_xy):
+                                    raw_xy = mapped_xy
+                                if gaze_inside_screen(raw_xy) and discrete_quadrant_fallback and ctrl.patient_ui.layout_mode == "focus4":
                                     _, raw_xy = snap_to_four_quadrant_tile(raw_xy)
                                     discrete_snapped = True
                             elif (
@@ -1682,13 +1693,12 @@ def run_argus(
                                 and (ctrl.patient_ui.layout_mode not in REACH_LAYOUTS or not ctrl.patient_ui.allow_gaze_selection)
                             ):
                                 # Unmirrored camera: yaw < 0 = user left -> x < 0.5; pitch > 0 = user up -> y < 0.5
-                                raw_xy = (
-                                    max(0.0, min(1.0, 0.5 + float(yp[0]) / 0.16)),
-                                    max(0.0, min(1.0, 0.5 - float(yp[1]) / 0.14)),
-                                )
+                                mapped_xy = (0.5 + float(yp[0]) / 0.16, 0.5 - float(yp[1]) / 0.14)
+                                if all(math.isfinite(axis) for axis in mapped_xy):
+                                    raw_xy = tuple(max(0.0, min(1.0, axis)) for axis in mapped_xy)
                         if discrete_mode and feat_vec is None and eye_m.state == EyeState.OPEN:
                             discrete_stabilizer.update_accepted(None)
-                        last_raw_gaze_xy = raw_xy
+                        last_raw_gaze_xy = mapped_xy if mapped_xy is not None else raw_xy
                         if not f_res.face_detected or eye_m.state == EyeState.UNKNOWN:
                             discrete_stabilizer.reset()
                             smoother.reset()
@@ -1748,10 +1758,20 @@ def run_argus(
                 cursor_for_ui = None
             track_for_ui = "ACTIVE" if use_mouse else last_track_state
             effective_capture_s = last_gaze_capture_s
-            if context_suspended and not use_mouse:
+            eff_gaze_conf = float(last_eye_geom.confidence) if last_eye_geom is not None else 0.0
+            ui_now_s = time.monotonic()
+            if not use_mouse and (
+                context_suspended or not capture_is_recent(effective_capture_s, ui_now_s)
+                or (track_for_ui == "ACTIVE" and not ctrl.patient_ui.min_gaze_confidence <= eff_gaze_conf <= 1.0)
+            ):
                 cursor_for_ui = None
                 effective_capture_s = None
                 track_for_ui = "TRACKING_LOST"
+            selection_cursor = cursor_for_ui
+            if not use_mouse and track_for_ui == "ACTIVE" and cursor_for_ui is not None:
+                selection_cursor = ctrl.patient_ui.gaze_hit_test_position(cursor_for_ui, last_raw_gaze_xy)
+                if selection_cursor is None:
+                    track_for_ui = "OUTSIDE_SCREEN"
 
             if watch_monitor is not None and now_s - last_watch_s >= 0.2:
                 last_watch_s = now_s
@@ -1759,14 +1779,12 @@ def run_argus(
                 obs = watch_monitor.step(watch_frame, timestamp_s=now_s, now_monotonic_s=now_s)
                 iot_store.update_watch_status(obs.to_dict())
 
-            eff_gaze_conf = float(last_eye_geom.confidence) if last_eye_geom is not None else 0.0
-
             t_step0 = time.perf_counter()
             decision, sim_state = ctrl.step(
                 frame=frame,
                 hand_prediction=last_hand_pred,
                 hand_model_available=hand_ok,
-                cursor_xy=cursor_for_ui,
+                cursor_xy=selection_cursor,
                 tracking_state=track_for_ui,
                 gaze_confidence=eff_gaze_conf,
                 dt_s=dt_s,
@@ -1781,14 +1799,14 @@ def run_argus(
             if ctrl.app_mode == AppMode.COMMUNICATION:
                 ui = ctrl.patient_ui
                 predicted_target = last_d4_pred.label if last_d4_pred else None
-                if predicted_target is None and last_raw_gaze_xy is not None:
+                if predicted_target is None and gaze_inside_screen(last_raw_gaze_xy):
                     if current_layout == "reach_horizontal":
                         predicted_target = "LEFT" if last_raw_gaze_xy[0] < .5 else "RIGHT"
                     elif current_layout == "reach3":
                         predicted_target = REACH3_QUADRANT_TARGETS[label_from_xy(last_raw_gaze_xy)][0]
                 accepted_target = None
-                if ui.allow_gaze_selection and not use_mouse and cursor_for_ui is not None and track_for_ui == "ACTIVE":
-                    accepted_target = next((button.label for button in ui.buttons if button.contains(*cursor_for_ui)), None)
+                if ui.allow_gaze_selection and not use_mouse and gaze_inside_screen(selection_cursor) and track_for_ui == "ACTIVE":
+                    accepted_target = next((button.label for button in ui.buttons if button.contains(*selection_cursor)), None)
                 age_ms = round((time.monotonic() - inference_times[-1]) * 1000.0, 1) if inference_times else -1.0
                 recent_inference_hz = (
                     (len(inference_times) - 1) / max(1e-3, inference_times[-1] - inference_times[0])
@@ -1963,7 +1981,10 @@ def run_argus(
                     guided_hand_prompt=g_prompt,
                     viewport_transform=xform,
                     camera_status=camera_label(camera),
-                    patient_camera_active=bool(cam_ok and frame is not None and frame.is_valid),
+                    patient_camera_indicator=camera_capture_indicator(
+                        last_capture_frame, enabled=not args.no_camera, opened=cam_ok, now_s=ui_now_s,
+                        last_invalid_s=getattr(slot, "last_invalid_s", None),
+                    ),
                     gaze_detail=last_angle_text + f" | {ctrl.patient_ui.gaze_blocked_reason or cal_grade}",
                 )
                 if diag_overlay_on:
@@ -1979,7 +2000,7 @@ def run_argus(
                         f"[F3/I] LIVE GAZE DIAGNOSTIC ({gaze_eng.active_backend})",
                         f"Face: {'YES' if last_face_detected else 'NO'} | Eyes: {vis_s} | State: {last_eye_txt}",
                         f"Raw yaw/pitch: {yp_s} | Iris X/Y: {iris_s}",
-                        f"Calibrated X/Y: {cal_xy_s} | Profile: {active_user_id}",
+                        f"Mapped: {last_raw_gaze_xy} | Filtered: {cal_xy_s} | Profile: {active_user_id}",
                         f"Cal ID: {scr_geom} {cam_sig[:28]}",
                         f"Discrete Clf: {'YES (' + active_discrete_classifier.name + ')' if d4_on else 'NO'}",
                         f"Target: {dp.label if dp else 'N/A'} | Conf: {f'{dp.confidence:.2f} (m={dp.margin:.2f})' if dp else 'N/A'}",

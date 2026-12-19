@@ -15,7 +15,8 @@ from urllib.request import Request, urlopen
 import cv2
 import numpy as np
 
-from src.camera.display import DisplayViewportTransform, fit_canvas_text as _fit_text_to_width
+from src.camera.devices import capture_is_recent
+from src.camera.display import DisplayViewportTransform, fit_canvas_text as _fit_text_to_width, inset_cursor_center
 from src.ui import brand
 from src.ui.brand import bgr
 from src.iot.protocol import PATIENT_COMMUNICATION_OPTIONS, LocalIoTStateStore
@@ -34,6 +35,12 @@ REACH_LAYOUTS = ("reach3", "reach_horizontal")
 EXPERIMENTAL_UI_LAYOUTS: Tuple[str, ...] = ("paginated9", "grid9", *REACH_LAYOUTS)
 CONFIRMATION_LAYOUTS = ("focus4", "horizontal2", "paginated9", "grid9", *REACH_LAYOUTS)
 GAZE_CONFIRMATION_TIMEOUT_S = 8.0
+PATIENT_CURSOR_EXTENT_PX = 32
+
+
+def gaze_inside_screen(point: Optional[Tuple[float, float]]) -> bool:
+    """Reject non-finite coordinates and saturated screen edges for gaze dwell."""
+    return point is not None and all(0.0 < axis < 1.0 for axis in point)
 REACH_PAGES = (
     (("Food", "Food"), ("Water", "Water"), ("Washroom", "Toilet"), ("Next", "__REACH_NEXT__")),
     (("Medicine", "Medicine"), ("Pain", "Pain"), ("Help", "Help"), ("Next", "__REACH_NEXT__")),
@@ -820,6 +827,31 @@ class PatientCommunicationController:
     def gaze_release_target(self) -> Optional[str]:
         return self._reach_release_target.label if self._reach_release_target is not None else None
 
+    def interaction_regions(self) -> Tuple[Tuple[float, float, float, float], ...]:
+        """Return the active grid and any separate controls above it."""
+        grid = [button for button in self.buttons if button.request_type != "__REACH_CONTROLS__"]
+        regions = []
+        if grid:
+            regions.append((min(button.x1 for button in grid), min(button.y1 for button in grid),
+                            max(button.x2 for button in grid), max(button.y2 for button in grid)))
+        regions.extend((button.x1, button.y1, button.x2, button.y2) for button in self.buttons
+                       if button.request_type == "__REACH_CONTROLS__")
+        return tuple(regions)
+
+    def _inside_interaction_region(self, point: Tuple[float, float]) -> bool:
+        x, y = point
+        return any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in self.interaction_regions())
+
+    def gaze_hit_test_position(
+        self, cursor: Optional[Tuple[float, float]], mapped: Optional[Tuple[float, float]],
+    ) -> Optional[Tuple[float, float]]:
+        """Keep a held filter position from dwelling when the mapped gaze left the layout."""
+        if cursor is None or mapped is None or not (gaze_inside_screen(cursor) and gaze_inside_screen(mapped)):
+            return None
+        if self.layout_mode == "reach_horizontal":
+            mapped = (mapped[0], 0.5)
+        return cursor if self._inside_interaction_region(mapped) else mapped
+
     @property
     def reach_mode_status(self) -> str:
         if self.simulate_gaze_selection:
@@ -1493,13 +1525,16 @@ class PatientCommunicationController:
         """Advance selection only on ordered, recent capture timestamps."""
         previous_s = self._last_gaze_capture_s
         previous_state = self._last_gaze_tracking_state
-        if capture_s is None or not 0.0 <= now_s - capture_s <= 0.20:
+        if capture_s is None or not capture_is_recent(capture_s, now_s):
             self._last_gaze_tracking_state = "TRACKING_LOST"
             self._reach_departure_s = 0.0
             self.step_cursor(None, tracking_state="TRACKING_LOST", dt_s=0.0)
             return
         if previous_s is not None and capture_s <= previous_s:
             return
+        if tracking_state == "ACTIVE" and not self.min_gaze_confidence <= confidence <= 1.0:
+            tracking_state = "TRACKING_LOST"
+            cursor_xy = None
         self._last_gaze_capture_s = capture_s
         self._last_gaze_tracking_state = tracking_state
         dt_s = 0.0 if previous_s is None else capture_s - previous_s
@@ -1555,7 +1590,7 @@ class PatientCommunicationController:
             self.candidate_label = None
             self._reach_departure_s = 0.0
             return
-        if tracking_state == "TRACKING_LOST" or cursor_xy is None:
+        if tracking_state not in ("ACTIVE", "OUTSIDE_SCREEN") or (cursor_xy is None and tracking_state == "ACTIVE"):
             if gaze_pending:
                 self.cancel_pending("Confirmation cancelled: tracking lost.")
             self.hovered_label = None
@@ -1565,9 +1600,10 @@ class PatientCommunicationController:
             self.tracking_available = False
             self._reach_departure_s = 0.0
             return
-        self.tracking_available = True
-        self.gaze_confidence = max(0.0, min(1.0, float(confidence)))
-        if not all(0.0 <= axis <= 1.0 for axis in cursor_xy):
+        position_valid = cursor_xy is not None and (
+            all(0.0 <= axis <= 1.0 for axis in cursor_xy) if is_diagnostic_mouse else gaze_inside_screen(cursor_xy)
+        )
+        if tracking_state == "OUTSIDE_SCREEN" or not position_valid or cursor_xy is None:
             # Looking off-screen immediately cancels active dwell accumulation
             self.hovered_label = None
             self.candidate_label = None
@@ -1576,6 +1612,8 @@ class PatientCommunicationController:
                 self.cancel_pending("Confirmation cancelled: gaze left the screen.")
             self._reach_departure_s = 0.0
             return
+        self.tracking_available = True
+        self.gaze_confidence = max(0.0, min(1.0, float(confidence))) if math.isfinite(confidence) else 0.0
 
         if not is_diagnostic_mouse and not self.min_gaze_confidence <= float(confidence) <= 1.0:
             if gaze_pending:
@@ -1609,7 +1647,7 @@ class PatientCommunicationController:
                 return
 
         hit = next((b.label for b in self.buttons if b.contains(cursor_xy[0], cursor_xy[1])), None)
-        if hit is None and self.hovered_label is not None:
+        if hit is None and self.hovered_label is not None and self._inside_interaction_region(cursor_xy):
             # Boundary hysteresis: retain current hover if cursor drifted within hysteresis_margin_norm.
             hovered_btn = next((b for b in self.buttons if b.label == self.hovered_label), None)
             if hovered_btn is not None and hovered_btn.contains(
@@ -2024,6 +2062,7 @@ def render_patient_communication_screen(
     top_inset_px: int = 0,
     warning_banner_text: Optional[str] = None,
     camera_active: bool = False,
+    camera_indicator: Optional[str] = None,
 ) -> np.ndarray:
     """Render ARGUS Assist UI V2 communication screen with cached pictograms, themes, raw/assisted cursor, and PiP."""
     xform = viewport_transform or DisplayViewportTransform(width, height, width, height)
@@ -2101,12 +2140,15 @@ def render_patient_communication_screen(
             progress = 1.0 - min(1.0, ctrl._rearm_cooldown_remaining_s / ctrl.reach_page_cooldown_s)
             cv2.rectangle(canvas, (12, int(height * .209)), (12 + int(usable * progress), int(height * .209) + 2),
                           pal["border_hover"], -1)
-        camera_text = "CAMERA ACTIVE" if camera_active else "CAMERA OFFLINE"
+        camera_text = camera_indicator or ("CAMERA ACTIVE" if camera_active else "CAMERA OFFLINE")
         cv2.putText(canvas, camera_text, (int(width * .73), max(24, int(height * .067))),
                     cv2.FONT_HERSHEY_SIMPLEX, max(.36, ts * .69), pal["fg"], 1, cv2.LINE_AA)
         status_text = warning_banner_text or ctrl.latest_reply_message or (
             "Eye tracking unavailable" if tracking_state == "TRACKING_LOST" and input_mode != "MOUSE"
+            else (f"{max(0.0, GAZE_CONFIRMATION_TIMEOUT_S - ctrl._confirmation_elapsed_s):.1f}s | "
+                  f"{ctrl.reach_confirmation_instruction}") if ctrl.pending_confirmation and ctrl._pending_from_gaze
             else ctrl.reach_confirmation_instruction if ctrl.pending_confirmation
+            else ctrl.caregiver_feedback if ctrl.caregiver_feedback == "Confirmation timed out."
             else ctrl.caregiver_feedback if ctrl.active_request_status in ("SIMULATED", "ACKNOWLEDGED", "RESOLVED")
             else "Look away, then refocus" if ctrl._reach_release_target else ctrl.caregiver_feedback
         )
@@ -2128,13 +2170,25 @@ def render_patient_communication_screen(
         )
 
     # Raw gaze diamond indicator (visually distinct from smoothed cursor)
-    if raw_cursor_xy is not None and not is_reach:
+    if raw_cursor_xy is not None and all(math.isfinite(axis) for axis in raw_cursor_xy) and not is_reach:
         rx, ry = xform.norm_to_canvas_px(raw_cursor_xy[0], raw_cursor_xy[1])
         cv2.drawMarker(canvas, (rx, ry), (0, 155, 255), cv2.MARKER_DIAMOND, 14, 2, cv2.LINE_AA)
 
-    if cursor_xy is not None:
-        cx, cy = xform.norm_to_canvas_px(cursor_xy[0], cursor_xy[1])
-        c_col = pal["border_hover"] if tracking_state == "ACTIVE" else bgr(brand.WARNING)
+    cursor_center = None
+    if cursor_xy is not None and all(math.isfinite(axis) for axis in cursor_xy):
+        center = xform.norm_to_canvas_px(*cursor_xy)
+        centers = []
+        for region in ctrl.interaction_regions():
+            left, top, right, bottom = xform.norm_rect_to_canvas_px(*region)
+            inset = inset_cursor_center(center, (left, top, min(right, width - 1), min(bottom, height - 1)),
+                                        PATIENT_CURSOR_EXTENT_PX)
+            if inset is not None:
+                centers.append(inset)
+        cursor_center = min(centers, key=lambda point: math.dist(point, center), default=None)
+    if cursor_center is not None and tracking_state in ("ACTIVE", "BLINK_HOLD", "OUTSIDE_SCREEN"):
+        cx, cy = cursor_center
+        inside = cursor_xy is not None and ctrl._inside_interaction_region(cursor_xy)
+        c_col = pal["border_hover"] if tracking_state == "ACTIVE" and inside else bgr(brand.WARNING)
         cv2.circle(canvas, (cx, cy), 19, c_col, 3, cv2.LINE_AA)
         cv2.circle(canvas, (cx, cy), 5, pal["fg"], -1, cv2.LINE_AA)
         if dwell_frac > 0.0:
