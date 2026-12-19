@@ -92,6 +92,7 @@ class HandGesturePrediction:
     infer_ms: float
     rejected_reason: Optional[str] = None
     landmarks_norm: Optional[np.ndarray] = None
+    all_hands_landmarks: Optional[Tuple[np.ndarray, ...]] = None
 
 
 def _extract_landmark_array(landmarks: Any) -> np.ndarray:
@@ -435,6 +436,7 @@ class HandGestureEngine:
             infer_ms=infer_ms,
             rejected_reason=rejected_reason,
             landmarks_norm=pts,
+            all_hands_landmarks=(pts,),
         )
 
     def process_frame(self, frame_bgr: np.ndarray, timestamp_ms: Optional[int] = None) -> HandGesturePrediction:
@@ -470,6 +472,7 @@ class HandGestureEngine:
 
         if hand_count > 1:
             self.reset()
+            multi_pts = tuple(_extract_landmark_array(hl) for hl in result.hand_landmarks)
             return HandGesturePrediction(
                 valid=False,
                 hand_detected=True,
@@ -485,6 +488,8 @@ class HandGestureEngine:
                 landmark_ms=landmark_ms,
                 infer_ms=0.0,
                 rejected_reason="multi_hand_ambiguity",
+                landmarks_norm=multi_pts[0],
+                all_hands_landmarks=multi_pts,
             )
 
         handedness = "UNKNOWN"

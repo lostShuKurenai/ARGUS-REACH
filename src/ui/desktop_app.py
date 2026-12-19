@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
+from src.hand.hand_v2_numpy import HAND_CONNECTIONS, HandGesturePrediction
 from src.runtime.sticky_focus import StickyTargetRect
 from src.runtime.unified_app import ASK_CARD_CATALOG, SECTIONS, ArgusUnifiedApp
 
@@ -150,6 +151,8 @@ class ArgusDesktopApp:
 
         self._card_widgets: List[Tuple[str, tk.Widget]] = []
         self._latest_preview_bgr: Optional[np.ndarray] = None
+        self._drive_preview_label: Optional[tk.Label] = None
+        self._drive_sim_canvas: Optional[tk.Canvas] = None
         self._preview_photo: Optional[ImageTk.PhotoImage] = None
         self._logo_photo: Optional[ImageTk.PhotoImage] = None
         self._stop_event = threading.Event()
@@ -234,6 +237,8 @@ class ArgusDesktopApp:
         return prof
 
     def _clear_body(self) -> None:
+        self._drive_preview_label = None
+        self._drive_sim_canvas = None
         for child in self.body.winfo_children():
             child.destroy()
         self._card_widgets.clear()
@@ -254,7 +259,9 @@ class ArgusDesktopApp:
             return 2
         if layout in ("continuous", "paginated9") and self.app.settings.gaze_qualified:
             return 6
-        return 4
+        if layout in ("focus4", "reach3") and self.app.settings.gaze_qualified:
+            return 4
+        return 2  # Default safe horizontal-only 2-card layout
 
     def render_current_section(self) -> None:
         pal = self._palette()
@@ -475,14 +482,76 @@ class ArgusDesktopApp:
 
     def _render_drive_view(self) -> None:
         pal = self._palette()
-        tk.Label(self.body, text=f"VIRTUAL WHEELCHAIR SIMULATION (MOTORS DISABLED)\nCommand: {self.app.drive_command.value}", font=self.font_title, bg=pal["surface"], fg=pal["accent_bright"], pady=20).pack(fill="x", pady=10)
-        p = self.app.last_hand_pred
-        info = f"Hand: {p.stable_label} | Intent: {p.command_intent} | Conf: {p.confidence:.2f}" if p is not None else "Waiting for Hand V2 prediction..."
-        tk.Label(self.body, text=info, font=self.font_sub, bg=pal["bg"], fg=pal["text"], pady=12).pack()
-        btn_row = tk.Frame(self.body, bg=pal["bg"])
-        btn_row.pack(pady=16)
-        tk.Button(btn_row, text="EMERGENCY STOP", font=self.font_sub, bg=pal["danger"], fg="#FFFFFF", padx=20, pady=12, relief="flat", command=lambda: self.app.trigger_emergency_stop("ui_estop") and self.render_current_section()).pack(side="left", padx=10)
-        tk.Button(btn_row, text="Reset E-STOP", font=self.font_sub, bg=pal["card"], fg=pal["text"], padx=20, pady=12, relief="flat", command=lambda: self.app.reset_emergency_stop() or self.render_current_section()).pack(side="left", padx=10)
+        top = tk.Frame(self.body, bg=pal["bg"])
+        top.pack(fill="both", expand=True)
+        top.columnconfigure(0, weight=3)
+        top.columnconfigure(1, weight=2)
+        top.rowconfigure(0, weight=1)
+
+        # Left: Live mirrored webcam + 21-landmark skeleton overlay
+        cam_frame = tk.Frame(top, bg=pal["surface"], padx=12, pady=12)
+        cam_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        tk.Label(cam_frame, text="HAND V2 LIVE SKELETON (21 LANDMARKS | 104D NUMPY)", font=self.font_sub, bg=pal["surface"], fg=pal["accent_bright"]).pack(anchor="w")
+        self._drive_preview_label = tk.Label(cam_frame, bg="#050B14", text="Camera Preview Initializing...", fg=pal["muted"], font=self.font_sub)
+        self._drive_preview_label.pack(fill="both", expand=True, pady=(8, 4))
+
+        # Right: Virtual wheelchair simulation + gesture guide + E-STOP controls
+        sim_frame = tk.Frame(top, bg=pal["surface"], padx=14, pady=12)
+        sim_frame.grid(row=0, column=1, sticky="nsew")
+        tk.Label(sim_frame, text="VIRTUAL WHEELCHAIR SIMULATION\n(PHYSICAL MOTORS DISABLED)", font=self.font_sub, bg=pal["surface"], fg=pal["text"]).pack(pady=(0, 8))
+        self._drive_sim_canvas = tk.Canvas(sim_frame, width=280, height=220, bg="#081220", highlightthickness=1, highlightbackground=pal["accent"])
+        self._drive_sim_canvas.pack(pady=6)
+        self._draw_drive_sim_canvas()
+
+        guide_txt = (
+            "Gesture Guide:\n"
+            "• Point Up = FORWARD   • Point Down = BACKWARD\n"
+            "• Point Left = LEFT      • Point Right = RIGHT\n"
+            "• Open Palm = STOP      • Closed Fist = E-STOP LATCH"
+        )
+        tk.Label(sim_frame, text=guide_txt, font=self.font_small, bg=pal["card"], fg=pal["text"], justify="left", padx=10, pady=8).pack(fill="x", pady=8)
+
+        btn_row = tk.Frame(sim_frame, bg=pal["surface"])
+        btn_row.pack(pady=6)
+        tk.Button(btn_row, text="EMERGENCY STOP", font=self.font_small, bg=pal["danger"], fg="#FFFFFF", padx=14, pady=10, relief="flat", command=lambda: self.app.trigger_emergency_stop("ui_estop") and self.render_current_section()).pack(side="left", padx=6)
+        tk.Button(btn_row, text="Reset E-STOP", font=self.font_small, bg=pal["card"], fg=pal["text"], padx=14, pady=10, relief="flat", command=lambda: self.app.reset_emergency_stop() or self.render_current_section()).pack(side="left", padx=6)
+
+    def _draw_drive_sim_canvas(self) -> None:
+        c = self._drive_sim_canvas
+        if c is None or not c.winfo_exists():
+            return
+        c.delete("all")
+        cx, cy = 140, 110
+        cmd = self.app.drive_command.value
+        col = "#DC2626" if self.app.estop_latched else ("#14B8A6" if cmd != "STOP" else "#64748B")
+        c.create_oval(cx - 48, cy - 48, cx + 48, cy + 48, outline=col, width=3)
+        dx, dy = {"FORWARD": (0, -68), "BACKWARD": (0, 68), "LEFT": (-68, 0), "RIGHT": (68, 0)}.get(cmd, (0, 0))
+        if dx or dy:
+            c.create_line(cx, cy, cx + dx, cy + dy, fill="#14B8A6", width=6, arrow=tk.LAST)
+        lbl = "E-STOP LATCHED" if self.app.estop_latched else cmd
+        c.create_text(cx, 200, text=lbl, fill="#F8FAFC", font=(self.ui_font_family, 13, "bold"))
+
+    def _render_hand_skeleton_frame(self, frame_bgr: np.ndarray, pred: Optional[HandGesturePrediction]) -> np.ndarray:
+        canvas = cv2.flip(frame_bgr, 1)
+        h, w = canvas.shape[:2]
+        if pred is not None:
+            hands = pred.all_hands_landmarks or ((pred.landmarks_norm,) if pred.landmarks_norm is not None else ())
+            palette = [(0, 255, 160), (0, 165, 255)]
+            for h_idx, h_pts in enumerate(hands):
+                col = palette[h_idx % len(palette)]
+                pts_px = [(int(round((1.0 - float(x)) * w)), int(round(float(y) * h))) for x, y, _ in h_pts]
+                for a, b in HAND_CONNECTIONS:
+                    cv2.line(canvas, pts_px[a], pts_px[b], col, 2, cv2.LINE_AA)
+                for j_idx, (px, py) in enumerate(pts_px):
+                    r = 5 if j_idx in (4, 8, 12, 16, 20) else 3
+                    cv2.circle(canvas, (px, py), r, (255, 255, 255) if r == 3 else col, -1, cv2.LINE_AA)
+            cv2.rectangle(canvas, (0, 0), (w, 58), (11, 25, 44), -1)
+            status = f"{pred.stable_label.upper()} -> {pred.command_intent} | Conf: {pred.confidence:.2f} | Hand: {pred.handedness}"
+            if pred.rejected_reason == "multi_hand_ambiguity":
+                status = f"MULTI-HAND AMBIGUITY ({len(hands)} hands) -> STOP"
+            cv2.putText(canvas, status, (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (248, 250, 252), 1, cv2.LINE_AA)
+            cv2.putText(canvas, f"FPS: {self.app.telemetry.fps:.1f} | Lat: {pred.landmark_ms + pred.infer_ms:.1f} ms", (12, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (20, 184, 166), 1, cv2.LINE_AA)
+        return canvas
 
     def _render_care_view(self) -> None:
         pal = self._palette()
@@ -584,7 +653,14 @@ class ArgusDesktopApp:
                 elapsed = time.monotonic() - self.confirmation_started_s
                 if elapsed >= self.app.settings.confirmation_timeout_s:
                     self.cancel_confirmation(reason="timeout")
-            self.root.after(50, _tick)
+            if self.app.active_section == "DRIVE":
+                self._draw_drive_sim_canvas()
+                if self._drive_preview_label is not None and self._drive_preview_label.winfo_exists() and self._latest_preview_bgr is not None:
+                    vis_bgr = self._render_hand_skeleton_frame(self._latest_preview_bgr, self.app.last_hand_pred)
+                    vis_rgb = cv2.cvtColor(cv2.resize(vis_bgr, (640, 480)), cv2.COLOR_BGR2RGB)
+                    self._preview_photo = ImageTk.PhotoImage(Image.fromarray(vis_rgb))
+                    self._drive_preview_label.configure(image=self._preview_photo, text="")
+            self.root.after(40, _tick)
 
         self.root.after(50, _tick)
         try:

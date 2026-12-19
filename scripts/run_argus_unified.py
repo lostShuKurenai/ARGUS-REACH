@@ -19,6 +19,7 @@ from src.camera.opencv_camera import OpenCVCamera
 from src.eye.mediapipe_face_landmarker import FaceLandmarkerConfig, MediaPipeFaceLandmarker
 from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine, extract_screen_feature_vector
 from src.hand.hand_v2_numpy import HandGestureEngine
+from src.iot.care_launcher import open_url_in_brave_once, wait_for_server_ready
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
 from src.runtime.sticky_focus import StickyTargetRect
 from src.runtime.unified_app import ASK_CARD_CATALOG, SECTIONS, ArgusUnifiedApp
@@ -106,16 +107,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--filter-profile", default="Original", choices=("Original", "Balanced", "Stable", "Responsive", "baseline", "steady"))
     parser.add_argument("--ui", default="desktop", choices=("desktop", "opencv"), help="GUI frontend (default: desktop)")
     parser.add_argument("--fullscreen", action="store_true", help="Launch desktop UI fullscreen")
+    parser.add_argument("--demo-eye", action="store_true", help="Eye Gaze + IoT demo mode (isolated DB + Brave auto-open)")
+    parser.add_argument("--demo-hand", action="store_true", help="Hand Gesture + Virtual Mobility demo mode")
     args = parser.parse_args(argv)
 
     boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=args.filter_profile))
+    demo_db = Path("reports/demo_sessions/eye_demo_care.db") if args.demo_eye else None
     app = ArgusUnifiedApp(
+        db_path=demo_db,
         enable_lan=args.enable_lan,
         start_care_server=True,
         gaze_boundary=boundary,
         hand_engine=None,  # Lazy initialization when DRIVE is selected
     )
     app.settings.filter_profile = boundary.filter_profile
+    if args.demo_hand:
+        app.switch_section("DRIVE")
+    if args.demo_eye and app.care_server is not None and not args.headless and not args.smoke:
+        if wait_for_server_ready("127.0.0.1", app.care_server.port, timeout_s=4.0):
+            opened, msg = open_url_in_brave_once(app.care_view.local_url)
+            print(f"[ARGUS CARE] {msg} (opened={opened})")
 
     if args.smoke or (args.headless and args.no_camera):
         app.refresh_telemetry(fps=0.0, gaze_latency_ms=0.0)
