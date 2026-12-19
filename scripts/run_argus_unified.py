@@ -103,7 +103,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--headless", action="store_true", help="Run headless (no OpenCV window)")
     parser.add_argument("--smoke", action="store_true", help="Run one-shot startup/shutdown smoke check")
     parser.add_argument("--enable-lan", action="store_true", help="Bind Care server on LAN with auth token")
-    parser.add_argument("--filter-profile", default="baseline", choices=("baseline", "steady"))
+    parser.add_argument("--filter-profile", default="Original", choices=("Original", "Balanced", "Stable", "Responsive", "baseline", "steady"))
     args = parser.parse_args(argv)
 
     hand_eng = HandGestureEngine()
@@ -169,6 +169,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     break
                 if key in (ord("1"), ord("2"), ord("3"), ord("4")):
                     app.switch_section(SECTIONS[int(chr(key)) - 1])
+                elif key in (ord("f"), ord("F")):
+                    app.cycle_filter_profile()
                 elif key in (ord("r"), ord("R")):
                     app.reset_emergency_stop()
                 elif key in (ord("t"), ord("T")):

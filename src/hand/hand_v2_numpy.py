@@ -266,6 +266,7 @@ class HandGestureEngine:
         stability_window: int = 4,
         stability_required: int = 3,
         min_handedness_confidence: float = 0.65,
+        hysteresis_mode: str = "original",
     ) -> None:
         self.landmarker_path = Path(landmarker_path)
         self.mlp_npz_path = Path(mlp_npz_path)
@@ -273,6 +274,10 @@ class HandGestureEngine:
         self.stability_window = max(1, int(stability_window))
         self.stability_required = max(1, min(int(stability_required), self.stability_window))
         self.min_handedness_confidence = float(min_handedness_confidence)
+        if hysteresis_mode not in ("original", "stabilized"):
+            raise ValueError(f"Unsupported hysteresis_mode: {hysteresis_mode!r}")
+        self.hysteresis_mode = hysteresis_mode
+        self._last_stable_directional: Optional[str] = None
 
         if not self.landmarker_path.is_file():
             raise FileNotFoundError(f"Missing hand landmarker model: {self.landmarker_path}")
@@ -313,6 +318,7 @@ class HandGestureEngine:
     def reset(self) -> None:
         """Clear temporal stability buffer."""
         self._history.clear()
+        self._last_stable_directional = None
 
     def _next_ts_ms(self, timestamp_ms: Optional[int]) -> int:
         if timestamp_ms is None:
@@ -392,11 +398,22 @@ class HandGestureEngine:
         # Immediate safety response for STOP (open_palm) and E-STOP (closed_fist).
         if accepted in ("open_palm", "closed_fist"):
             self._history.append(accepted)
+            self._last_stable_directional = None
             stable_label = accepted
         else:
             self._history.append(accepted)
-            if accepted != "unknown" and self._history.count(accepted) >= self.stability_required:
+            req = self.stability_required
+            if (
+                self.hysteresis_mode == "stabilized"
+                and self._last_stable_directional is not None
+                and accepted != self._last_stable_directional
+                and accepted in ("point_up", "point_down", "point_left", "point_right")
+            ):
+                req = min(self.stability_window, self.stability_required + 1)
+            if accepted != "unknown" and self._history.count(accepted) >= req:
                 stable_label = accepted
+                if accepted in ("point_up", "point_down", "point_left", "point_right"):
+                    self._last_stable_directional = accepted
             else:
                 stable_label = "unknown"
                 if rejected_reason is None:

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 import logging
 import os
 from pathlib import Path
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 import webbrowser
 
 from src.control import SafetyConfig, SafetyController, WheelchairCommand
@@ -108,14 +109,28 @@ class CareViewState:
 
 
 @dataclass
+class InteractionTraceEntry:
+    """Instrumented state transition record for IDLE->HOVER->DWELL->PENDING->RELEASE->CONFIRM/CANCEL->COMPLETED."""
+
+    monotonic_s: float
+    state: str
+    hovered_label: Optional[str]
+    pending_label: Optional[str]
+    dwell_elapsed_s: float
+    confirmation_remaining_s: Optional[float]
+    rejection_reason: Optional[str] = None
+
+
+@dataclass
 class UnifiedSettingsState:
     """SETTINGS section state."""
 
     camera_device: str = "auto"
     gaze_qualified: bool = False
     qualified_layouts: Tuple[str, ...] = ()
-    filter_profile: str = "baseline"
+    filter_profile: str = "Original"
     dwell_seconds: float = 1.5
+    confirmation_timeout_s: float = 8.0
     language: str = "en_hi"
     tts_enabled: bool = True
     tts_volume: float = 1.0
@@ -156,6 +171,9 @@ class ArgusUnifiedApp:
         self.last_spoken_label: Optional[str] = None
         self.telemetry = UnifiedTelemetry()
         self.settings = UnifiedSettingsState()
+        self.interaction_state: str = "IDLE"
+        self.interaction_trace: Deque[InteractionTraceEntry] = deque(maxlen=200)
+        self._scan_index: int = 0
 
         self.care_server: Optional[CaregiverDashboardServer] = None
         self.care_view = CareViewState()
@@ -191,6 +209,73 @@ class ArgusUnifiedApp:
         self.settings.gaze_qualified = bool(qualified)
         self.settings.qualified_layouts = tuple(layouts)
         self.patient_ui.allow_gaze_selection = bool(qualified)
+
+    def set_filter_profile(self, profile: str) -> str:
+        """Switch gaze filter profile (Original, Balanced, Stable, Responsive)."""
+        canonical = self.gaze_boundary.set_filter_profile(profile)
+        self.settings.filter_profile = canonical
+        return canonical
+
+    def cycle_filter_profile(self) -> str:
+        order = ("Original", "Balanced", "Stable", "Responsive")
+        idx = (order.index(self.settings.filter_profile) + 1) % len(order) if self.settings.filter_profile in order else 0
+        return self.set_filter_profile(order[idx])
+
+    def set_dwell_and_timeout(self, *, dwell_seconds: Optional[float] = None, confirmation_timeout_s: Optional[float] = None) -> None:
+        if dwell_seconds is not None:
+            self.settings.dwell_seconds = max(0.5, min(4.0, float(dwell_seconds)))
+            self.patient_ui.dwell_seconds = self.settings.dwell_seconds
+        if confirmation_timeout_s is not None:
+            self.settings.confirmation_timeout_s = max(2.0, min(20.0, float(confirmation_timeout_s)))
+
+    def record_interaction_state(
+        self,
+        *,
+        now_s: Optional[float] = None,
+        rejection_reason: Optional[str] = None,
+        completed: bool = False,
+    ) -> str:
+        """Instrument IDLE -> HOVER -> DWELL -> PENDING -> RELEASE -> CONFIRM/CANCEL -> COMPLETED."""
+        ts = time.monotonic() if now_s is None else float(now_s)
+        ui = self.patient_ui
+        conf_rem: Optional[float] = None
+        if completed:
+            state = "COMPLETED"
+        elif ui.pending_confirm_label is not None:
+            rem = max(0.0, self.settings.confirmation_timeout_s - max(0.0, ts - getattr(ui, "_pending_started_s", ts)))
+            conf_rem = round(rem, 3)
+            if ui.gaze_release_target() is not None:
+                state = "RELEASE"
+            elif ui.hovered_label in ("Confirm", "Cancel"):
+                state = "CONFIRM/CANCEL"
+            else:
+                state = "PENDING"
+        elif ui.hovered_label is not None and ui.dwell_elapsed_s > 0.0:
+            state = "DWELL"
+        elif ui.hovered_label is not None:
+            state = "HOVER"
+        else:
+            state = "IDLE"
+        self.interaction_state = state
+        self.interaction_trace.append(
+            InteractionTraceEntry(
+                monotonic_s=round(ts, 4),
+                state=state,
+                hovered_label=ui.hovered_label,
+                pending_label=ui.pending_confirm_label,
+                dwell_elapsed_s=round(float(ui.dwell_elapsed_s), 3),
+                confirmation_remaining_s=conf_rem,
+                rejection_reason=rejection_reason,
+            )
+        )
+        return state
+
+    def step_sequential_scan(self) -> Tuple[str, str]:
+        """Accessible sequential scanning fallback over ASK cards."""
+        flat = [item for items in ASK_CARD_CATALOG.values() for item in items]
+        item = flat[self._scan_index % len(flat)]
+        self._scan_index = (self._scan_index + 1) % len(flat)
+        return item
 
     def select_ask_layout(self, layout: str) -> bool:
         """Switch ASK layout only if supported by validated calibration (or non-gaze review)."""

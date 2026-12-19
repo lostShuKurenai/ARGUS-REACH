@@ -15,7 +15,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.control import WheelchairCommand
 from src.hand.hand_v2_numpy import HandGestureEngine, compute_104d_flex_geometry_features
-from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
+from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig, benchmark_filter_profiles
 from src.runtime.unified_app import ASK_CARD_CATALOG, SECTIONS, ArgusUnifiedApp
 from tools.run_system_tests import run_integrated_test, run_iot_test
 
@@ -33,12 +33,15 @@ def _synthetic_hand_landmarks(*, open_palm: bool = True) -> np.ndarray:
 
 class TestMilestone4BUnified(unittest.TestCase):
     def test_gaze_boundary_clamps_and_switches_profile(self) -> None:
-        b = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile="baseline"))
-        x, y = b.apply_boundary(1.25, -0.10, confidence=0.9)
-        self.assertEqual((x, y), (1.0, 0.0))
-        self.assertEqual(b.set_filter_profile("steady"), "steady")
+        b = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile="Original"))
+        x, y = b.apply_boundary(1.25, -0.10, confidence=0.9, timestamp_s=1.0)
+        self.assertEqual((x, y), (0.999, 0.001))
+        for prof in ("Balanced", "Stable", "Responsive", "Original"):
+            self.assertEqual(b.set_filter_profile(prof), prof)
         with self.assertRaises(ValueError):
             b.set_filter_profile("invalid")
+        rep = benchmark_filter_profiles([{"t": i * 0.04, "x": 0.3, "y": 0.4, "conf": 0.9} for i in range(20)])
+        self.assertEqual(set(rep.keys()), {"Original", "Balanced", "Stable", "Responsive"})
 
     def test_hand_v2_numpy_104d_and_safety_gating(self) -> None:
         pts = _synthetic_hand_landmarks(open_palm=True)

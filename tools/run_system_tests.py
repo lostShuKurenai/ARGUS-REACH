@@ -26,6 +26,7 @@ from src.camera.opencv_camera import OpenCVCamera
 from src.hand.hand_v2_numpy import HandGestureEngine
 from src.iot.dashboard import CaregiverDashboardServer
 from src.iot.protocol import LocalIoTStateStore
+from src.runtime.gaze_boundary import benchmark_filter_profiles, canonical_filter_profile
 from src.runtime.unified_app import SECTIONS, ArgusUnifiedApp
 
 HAND_TEST_CLASSES = (
@@ -67,19 +68,37 @@ def _compute_hand_metrics(trials: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def run_eye_gaze_test(*, camera_device: Optional[str] = None, filter_profile: str = "baseline", dry_run: bool = False) -> Dict[str, Any]:
+def _synthetic_trajectory() -> List[Dict[str, float]]:
+    """Deterministic 25 Hz fixation + step + single-frame outlier trajectory (clearly labelled synthetic)."""
+    pts: List[Dict[str, float]] = []
+    rng = random.Random(42)
+    for i in range(100):
+        t = i * 0.04
+        bx, by = (0.25, 0.40) if i < 40 else (0.75, 0.78)
+        jx = rng.gauss(0.0, 0.010)
+        jy = rng.gauss(0.0, 0.014)
+        if i == 20:  # single-frame outlier spike
+            jx, jy = 0.45, -0.45
+        pts.append({"t": t, "x": max(0.01, min(0.99, bx + jx)), "y": max(0.01, min(0.99, by + jy)), "conf": 0.90})
+    return pts
+
+
+def run_eye_gaze_test(*, camera_device: Optional[str] = None, filter_profile: str = "Original", dry_run: bool = False) -> Dict[str, Any]:
     """Run guided Eye Gaze physical qualification (simulation-only, no real Care alerts)."""
+    canonical_prof = canonical_filter_profile(filter_profile)
+    cli_smooth = "steady" if canonical_prof == "Stable" else "baseline"
     cmd = [
         sys.executable,
         str(REPO_ROOT / "scripts" / "run_eye_diagnostic.py"),
         "--gaze-backend", "gazenet_v4_onnx",
         "--layout", "reach3",
         "--simulate-gaze-selection",
-        "--cursor-smoothing", filter_profile,
+        "--cursor-smoothing", cli_smooth,
         "--require-camera",
     ]
     if camera_device:
         cmd.extend(["--camera-device", str(camera_device)])
+    replay = benchmark_filter_profiles(_synthetic_trajectory())
     checklist = [
         "camera_availability_and_tracking",
         "calibration_16pt_and_4pt",
@@ -92,13 +111,28 @@ def run_eye_gaze_test(*, camera_device: Optional[str] = None, filter_profile: st
         "confirm_and_cancel",
         "tracking_loss_recovery",
         "duplicate_prevention",
-        "baseline_vs_steady_filter_comparison",
+        "original_vs_adaptive_filter_comparison",
         "unintended_activation_measurement",
     ]
     if dry_run:
-        return {"status": "PENDING_PHYSICAL", "command": " ".join(cmd), "checklist": checklist}
+        return {
+            "result_type": "SYNTHETIC_REPLAY_AND_PENDING_PHYSICAL",
+            "status": "PENDING_PHYSICAL",
+            "filter_profile": canonical_prof,
+            "synthetic_filter_replay": replay,
+            "command": " ".join(cmd),
+            "checklist": checklist,
+        }
     rc = subprocess.call(cmd, cwd=str(REPO_ROOT))
-    return {"status": "COMPLETED" if rc == 0 else "FAILED", "returncode": rc, "command": " ".join(cmd), "checklist": checklist}
+    return {
+        "result_type": "PHYSICAL_SIMULATED_NO_DISPATCH",
+        "status": "COMPLETED" if rc == 0 else "FAILED",
+        "returncode": rc,
+        "filter_profile": canonical_prof,
+        "synthetic_filter_replay": replay,
+        "command": " ".join(cmd),
+        "checklist": checklist,
+    }
 
 
 def run_hand_gesture_test(*, camera_device: Optional[str] = None, visits_per_class: int = 2, seed: int = 42, dry_run: bool = False) -> Dict[str, Any]:
@@ -252,7 +286,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="ARGUS Reach Guided System Test Launcher")
     parser.add_argument("--mode", choices=("eye", "hand", "iot", "integrated", "all"), default="all")
     parser.add_argument("--camera-device", default=None)
-    parser.add_argument("--filter-profile", default="baseline", choices=("baseline", "steady"))
+    parser.add_argument("--filter-profile", default="Original", choices=("Original", "Balanced", "Stable", "Responsive", "baseline", "steady"))
     parser.add_argument("--dry-run", action="store_true", help="Skip interactive webcam prompts; run automated checks only")
     parser.add_argument("--report-out", default=str(REPO_ROOT / "reports" / "system_test_results.json"))
     args = parser.parse_args(argv)
