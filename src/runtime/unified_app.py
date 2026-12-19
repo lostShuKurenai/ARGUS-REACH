@@ -154,10 +154,12 @@ class ArgusUnifiedApp:
         enable_lan: bool = False,
         auth_token: Optional[str] = None,
         start_care_server: bool = True,
+        demo_mode: bool = False,
         gaze_boundary: Optional[GazeStabilizationBoundary] = None,
         hand_engine: Optional[HandGestureEngine] = None,
     ) -> None:
         self.active_section: str = "ASK"
+        self.demo_mode: bool = bool(demo_mode)
         self.gaze_boundary = gaze_boundary or GazeStabilizationBoundary(GazeStabilizationConfig())
         self.store = LocalIoTStateStore(db_path=db_path or Path("reports/unified_care.db"))
         self.patient_ui = PatientCommunicationController(
@@ -305,13 +307,17 @@ class ArgusUnifiedApp:
         if label in ("Next", "Previous"):
             return True
         if source == "gaze" and not self.settings.gaze_qualified:
-            return False
+            if not self.demo_mode:
+                return False
+            req_src = "SIMULATED / demo_unqualified_gaze"
+        else:
+            req_src = f"SIMULATED / unified_ask_{source}"
         self.last_spoken_label = label
         if self.settings.tts_enabled:
             speak_local_tts(label)
         ok, _reason, _rec = self.store.submit_request(
             label,
-            source=f"SIMULATED / unified_ask_{source}",
+            source=req_src,
             patient_id="p1",
         )
         return ok

@@ -17,10 +17,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.camera.opencv_camera import OpenCVCamera
 from src.eye.mediapipe_face_landmarker import FaceLandmarkerConfig, MediaPipeFaceLandmarker
+from src.gaze.calibration_registry import capture_signature
 from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine, extract_screen_feature_vector
 from src.hand.hand_v2_numpy import HandGestureEngine
 from src.iot.care_launcher import open_url_in_brave_once, wait_for_server_ready
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
+from src.runtime.live_gaze_controller import LiveGazeController
 from src.runtime.sticky_focus import StickyTargetRect
 from src.runtime.unified_app import ASK_CARD_CATALOG, SECTIONS, ArgusUnifiedApp
 from src.ui.desktop_app import ArgusDesktopApp
@@ -117,6 +119,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         db_path=demo_db,
         enable_lan=args.enable_lan,
         start_care_server=True,
+        demo_mode=bool(args.demo_eye),
         gaze_boundary=boundary,
         hand_engine=None,  # Lazy initialization when DRIVE is selected
     )
@@ -143,44 +146,71 @@ def main(argv: Optional[list[str]] = None) -> int:
     face_lm: Optional[MediaPipeFaceLandmarker] = None
     gaze_eng: Optional[GazeInferenceEngine] = None
     hand_eng: Optional[HandGestureEngine] = None
+    gaze_ctrl: Optional[LiveGazeController] = None
 
     try:
+        cam_opened = False
         if cam is not None:
-            cam.open()
+            cam_opened = bool(cam.open())
+            if cam_opened:
+                app.settings.camera_device = str(getattr(cam, "device", cam_dev or f"video{cam_idx or 0}"))
 
         if args.ui == "desktop" and not args.headless:
+            cam_sig = capture_signature(cam, 640, 480, "MJPG") if cam is not None else "no_camera"
+            gaze_ctrl = LiveGazeController(app, camera_signature=cam_sig, screen_geometry="1280x840")
+            if not args.demo_hand and cam_opened:
+                gaze_ctrl.initialize()
+
+            desktop: Optional[ArgusDesktopApp] = None
+
             def _desktop_step() -> Optional[np.ndarray]:
-                nonlocal face_lm, gaze_eng, hand_eng
-                if cam is None:
+                nonlocal hand_eng
+                if cam is None or not cam_opened or desktop is None:
                     return None
                 t_cap0 = time.perf_counter()
                 cf = cam.read()
                 app.latency_profiler.record("camera_capture_ms", (time.perf_counter() - t_cap0) * 1000.0)
                 if cf is None or not cf.is_valid or cf.data is None:
+                    desktop.set_camera_status("CAMERA OFFLINE / READ FAILED")
                     return None
                 frame_bgr = cf.data
+                desktop.set_camera_status("CAMERA ACTIVE")
                 app.latency_profiler.record("frame_age_ms", max(0.0, (time.monotonic() - cf.timestamp_s) * 1000.0))
+                gaze_lat_ms = 0.0
                 if app.active_section == "DRIVE":
                     if hand_eng is None:
                         hand_eng = HandGestureEngine()
                         app.hand_engine = hand_eng
                     pred = hand_eng.process_frame(frame_bgr, timestamp_ms=int(round(cf.timestamp_s * 1000.0)))
                     app.step_drive_hand(pred)
-                elif app.active_section == "ASK":
-                    if face_lm is None:
-                        face_lm = MediaPipeFaceLandmarker(FaceLandmarkerConfig())
-                        face_lm.initialize()
-                    if gaze_eng is None:
-                        gaze_eng = GazeInferenceEngine(GazeInferenceConfig(backend="gazenet_v4_onnx"))
-                        gaze_eng.initialize()
-                    lm_res = face_lm.process_frame(cf)
-                    app.latency_profiler.record("face_landmark_ms", lm_res.inference_latency_ms)
-                    g_res = gaze_eng.predict(frame_bgr, lm_res, timestamp_s=cf.timestamp_s, raw_face_landmarks=face_lm.last_raw_landmarks)
-                    app.latency_profiler.record("v4_onnx_ms", g_res.inference_latency_ms)
-                app.refresh_telemetry(fps=cam.measured_fps, gaze_latency_ms=0.0)
+                elif app.active_section == "ASK" and gaze_ctrl is not None:
+                    gstate = gaze_ctrl.process_frame(
+                        cf,
+                        targets=list(desktop._card_bounds_norm),
+                        paused=desktop.rest_eyes_paused,
+                        confirming=(desktop.confirmation_target is not None),
+                    )
+                    gaze_lat_ms = gstate.gaze_latency_ms
+                    desktop.set_gaze_state(gstate)
+                    if gstate.error:
+                        desktop.set_camera_status(f"GAZE ERROR: {gstate.error}")
+                app.refresh_telemetry(fps=cam.measured_fps, gaze_latency_ms=gaze_lat_ms)
                 return frame_bgr
 
-            desktop = ArgusDesktopApp(app, fullscreen=args.fullscreen, camera_step_fn=_desktop_step if cam is not None else None)
+            desktop = ArgusDesktopApp(
+                app,
+                fullscreen=args.fullscreen,
+                camera_step_fn=_desktop_step if (cam is not None and cam_opened) else None,
+                gaze_controller=gaze_ctrl,
+            )
+            if cam is None:
+                desktop.set_camera_status("NO CAMERA (--no-camera)")
+            elif not cam_opened:
+                desktop.set_camera_status(f"CAMERA FAILED TO OPEN: {getattr(cam, 'last_error', 'check /dev/video*')}")
+            elif gaze_ctrl.init_error:
+                desktop.set_camera_status(f"GAZE INIT ERROR: {gaze_ctrl.init_error}")
+            else:
+                desktop.set_camera_status("CAMERA ACTIVE")
             desktop.run()
             return 0
 
@@ -263,7 +293,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 time.sleep(0.02)
     finally:
-        for res, method in ((cam, "release"), (face_lm, "close"), (app, "shutdown")):
+        for res, method in ((cam, "release"), (gaze_ctrl, "close"), (face_lm, "close"), (app, "shutdown")):
             if res is not None:
                 try:
                     getattr(res, method)()
