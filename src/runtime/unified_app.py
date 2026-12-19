@@ -18,6 +18,8 @@ from src.iot.dashboard import CaregiverDashboardServer
 from src.iot.patient_ui import PatientCommunicationController, speak_local_tts
 from src.iot.protocol import LocalIoTStateStore
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
+from src.runtime.latency_profiler import PipelineLatencyProfiler
+from src.runtime.sticky_focus import StickyFocusConfig, StickyFocusController
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +137,9 @@ class UnifiedSettingsState:
     tts_enabled: bool = True
     tts_volume: float = 1.0
     active_layout: str = "reach3"
+    sticky_focus_enabled: bool = True
+    discrete_gaze_mode: bool = True
+    minimal_cursor: bool = False
 
 
 class ArgusUnifiedApp:
@@ -171,6 +176,8 @@ class ArgusUnifiedApp:
         self.last_spoken_label: Optional[str] = None
         self.telemetry = UnifiedTelemetry()
         self.settings = UnifiedSettingsState()
+        self.latency_profiler = PipelineLatencyProfiler()
+        self.sticky_focus = StickyFocusController(StickyFocusConfig(enabled=self.settings.sticky_focus_enabled))
         self.interaction_state: str = "IDLE"
         self.interaction_trace: Deque[InteractionTraceEntry] = deque(maxlen=200)
         self._scan_index: int = 0

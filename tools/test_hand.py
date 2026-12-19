@@ -74,15 +74,12 @@ def main() -> int:
         cam.open()
         while True:
             cf = cam.read()
-            if isinstance(cf, tuple):
-                ok, frame_obj = cf
-            else:
-                ok, frame_obj = (cf is not None), cf
-            if not ok or frame_obj is None:
+            if cf is None or not getattr(cf, "is_valid", False) or cf.data is None:
                 time.sleep(0.005)
                 continue
-            frame = frame_obj.image if hasattr(frame_obj, "image") else frame_obj
-            pred = engine.process_frame(frame, timestamp_ms=int(time.perf_counter() * 1000.0))
+            frame = cf.data
+            ts_ms = int(round(cf.timestamp_s * 1000.0)) if getattr(cf, "timestamp_s", 0.0) > 0 else int(time.perf_counter() * 1000.0)
+            pred = engine.process_frame(frame, timestamp_ms=ts_ms)
             if pred.emergency_stop:
                 estop_latched = True
             cv2.imshow("ARGUS REACH - Hand V2 NumPy", _draw_hand_overlay(frame, pred, cam.measured_fps, estop_latched))
@@ -93,9 +90,11 @@ def main() -> int:
                 estop_latched = False
                 engine.reset()
     finally:
-        cam.close()
-        engine.close()
-        cv2.destroyAllWindows()
+        for cleanup in (cam.release, engine.close, cv2.destroyAllWindows):
+            try:
+                cleanup()
+            except Exception:
+                pass
     return 0
 
 

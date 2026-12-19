@@ -116,8 +116,9 @@ def run_eye_gaze_test(*, camera_device: Optional[str] = None, filter_profile: st
     ]
     if dry_run:
         return {
+            "execution_status": "NOT_RUN_DRY",
+            "qualification_status": "PENDING_PHYSICAL",
             "result_type": "SYNTHETIC_REPLAY_AND_PENDING_PHYSICAL",
-            "status": "PENDING_PHYSICAL",
             "filter_profile": canonical_prof,
             "synthetic_filter_replay": replay,
             "command": " ".join(cmd),
@@ -125,8 +126,9 @@ def run_eye_gaze_test(*, camera_device: Optional[str] = None, filter_profile: st
         }
     rc = subprocess.call(cmd, cwd=str(REPO_ROOT))
     return {
-        "result_type": "PHYSICAL_SIMULATED_NO_DISPATCH",
-        "status": "COMPLETED" if rc == 0 else "FAILED",
+        "execution_status": "EXECUTED" if rc == 0 else "CRASHED",
+        "qualification_status": "SIMULATION_ONLY_REQUIRES_CALIBRATION_AND_OPERATOR_VERDICT" if rc == 0 else "FAILED",
+        "result_type": "SIMULATION_ONLY",
         "returncode": rc,
         "filter_profile": canonical_prof,
         "synthetic_filter_replay": replay,
@@ -141,7 +143,13 @@ def run_hand_gesture_test(*, camera_device: Optional[str] = None, visits_per_cla
     prompts = list(HAND_TEST_CLASSES) * max(1, int(visits_per_class))
     rng.shuffle(prompts)
     if dry_run:
-        return {"status": "PENDING_PHYSICAL", "prompt_count": len(prompts), "classes": list(HAND_TEST_CLASSES)}
+        return {
+            "execution_status": "NOT_RUN_DRY",
+            "qualification_status": "PENDING_PHYSICAL",
+            "result_type": "PENDING_PHYSICAL",
+            "prompt_count": len(prompts),
+            "classes": list(HAND_TEST_CLASSES),
+        }
 
     cam_idx = int(camera_device) if (camera_device and str(camera_device).isdigit()) else (None if camera_device else 0)
     cam_dev = str(camera_device) if (camera_device and not str(camera_device).isdigit()) else None
@@ -155,11 +163,13 @@ def run_hand_gesture_test(*, camera_device: Optional[str] = None, visits_per_cla
             deadline = time.monotonic() + 4.0
             last_pred = None
             while time.monotonic() < deadline:
-                ok, cf = cam.read()
-                if not ok or cf is None:
+                cf = cam.read()
+                if cf is None or not getattr(cf, "is_valid", False) or cf.data is None:
+                    time.sleep(0.005)
                     continue
-                frame = cf.image
-                pred = engine.process_frame(frame, timestamp_ms=int(time.perf_counter() * 1000.0))
+                frame = cf.data
+                ts_ms = int(round(cf.timestamp_s * 1000.0)) if getattr(cf, "timestamp_s", 0.0) > 0 else int(time.perf_counter() * 1000.0)
+                pred = engine.process_frame(frame, timestamp_ms=ts_ms)
                 last_pred = pred
                 if pred.emergency_stop:
                     estop_observed = True
@@ -180,13 +190,17 @@ def run_hand_gesture_test(*, camera_device: Optional[str] = None, visits_per_cla
                     "latency_ms": round(last_pred.landmark_ms + last_pred.infer_ms, 3),
                 })
     finally:
-        cam.close()
-        engine.close()
-        cv2.destroyAllWindows()
+        for cleanup in (cam.release, engine.close, cv2.destroyAllWindows):
+            try:
+                cleanup()
+            except Exception:
+                pass
 
     metrics = _compute_hand_metrics(trials)
     metrics["estop_observed"] = estop_observed
-    metrics["status"] = "COMPLETED" if trials else "ABORTED"
+    metrics["execution_status"] = "EXECUTED" if trials else "ABORTED"
+    metrics["qualification_status"] = "PASSED" if (trials and metrics["balanced_accuracy"] >= 0.85 and estop_observed) else "FAILED"
+    metrics["result_type"] = "PHYSICAL_WEBCAM"
     return metrics
 
 
@@ -296,14 +310,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         "mode": args.mode,
         "results": {},
     }
+    def _safe_run(key: str, fn) -> None:
+        try:
+            report["results"][key] = fn()
+        except Exception as exc:
+            report["results"][key] = {"execution_status": "CRASHED", "qualification_status": "FAILED", "error": f"{type(exc).__name__}: {exc}"}
+
     if args.mode in ("eye", "all"):
-        report["results"]["eye_gaze"] = run_eye_gaze_test(camera_device=args.camera_device, filter_profile=args.filter_profile, dry_run=args.dry_run)
+        _safe_run("eye_gaze", lambda: run_eye_gaze_test(camera_device=args.camera_device, filter_profile=args.filter_profile, dry_run=args.dry_run))
     if args.mode in ("hand", "all"):
-        report["results"]["hand_gesture"] = run_hand_gesture_test(camera_device=args.camera_device, dry_run=args.dry_run)
+        _safe_run("hand_gesture", lambda: run_hand_gesture_test(camera_device=args.camera_device, dry_run=args.dry_run))
     if args.mode in ("iot", "all"):
-        report["results"]["iot"] = run_iot_test()
+        _safe_run("iot", run_iot_test)
     if args.mode in ("integrated", "all"):
-        report["results"]["integrated"] = run_integrated_test(dry_run=args.dry_run)
+        _safe_run("integrated", lambda: run_integrated_test(dry_run=args.dry_run))
 
     out_path = Path(args.report_out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

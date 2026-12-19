@@ -16,12 +16,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.camera.opencv_camera import OpenCVCamera
-from src.eye.features import extract_eye_geometry
 from src.eye.mediapipe_face_landmarker import FaceLandmarkerConfig, MediaPipeFaceLandmarker
-from src.gaze.calibration import GazeCalibrator
 from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine, extract_screen_feature_vector
 from src.hand.hand_v2_numpy import HandGestureEngine
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
+from src.runtime.sticky_focus import StickyTargetRect
 from src.runtime.unified_app import ASK_CARD_CATALOG, SECTIONS, ArgusUnifiedApp
 
 
@@ -34,13 +33,11 @@ def _draw_unified_frame(
     height: int = 800,
 ) -> np.ndarray:
     canvas = np.full((height, width, 3), (18, 20, 26), dtype=np.uint8)
-    # Top navigation bar (ASK | DRIVE | CARE | SETTINGS)
     nav_h = 64
     tab_w = width // len(SECTIONS)
     for idx, sec in enumerate(SECTIONS):
         x1, x2 = idx * tab_w, (idx + 1) * tab_w - 4
-        active = sec == app.active_section
-        col = (40, 120, 220) if active else (36, 40, 50)
+        col = (40, 120, 220) if sec == app.active_section else (36, 40, 50)
         cv2.rectangle(canvas, (x1 + 4, 6), (x2, nav_h - 6), col, -1)
         cv2.putText(canvas, f"[{idx + 1}] {sec}", (x1 + 24, 42), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (245, 245, 250), 2)
 
@@ -51,6 +48,7 @@ def _draw_unified_frame(
     y_top = nav_h + (44 if app.estop_latched else 12)
     if app.active_section == "ASK":
         y_cur = y_top + 10
+        active_sticky = app.sticky_focus.active_target
         for cat, items in ASK_CARD_CATALOG.items():
             cv2.putText(canvas, cat.upper(), (24, y_cur + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (140, 190, 255), 2)
             y_cur += 30
@@ -60,11 +58,11 @@ def _draw_unified_frame(
                 r, c = divmod(i, cols)
                 bx1 = 24 + c * cw
                 by1 = y_cur + r * 62
-                cv2.rectangle(canvas, (bx1, by1), (bx1 + cw - 10, by1 + 54), (42, 48, 60), -1)
+                card_col = (35, 110, 90) if en == active_sticky else (42, 48, 60)
+                cv2.rectangle(canvas, (bx1, by1), (bx1 + cw - 10, by1 + 54), card_col, -1)
                 lbl = hi if app.settings.language in ("hi", "en_hi") else en
                 cv2.putText(canvas, lbl[:22], (bx1 + 10, by1 + 34), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (240, 240, 245), 1)
-            rows = (len(items) + cols - 1) // cols
-            y_cur += rows * 62 + 12
+            y_cur += ((len(items) + cols - 1) // cols) * 62 + 12
     elif app.active_section == "DRIVE":
         cv2.putText(canvas, f"DRIVE SIM (MOTORS DISABLED): {app.drive_command.value}", (30, y_top + 50), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (80, 240, 140), 2)
         if app.last_hand_pred is not None:
@@ -73,24 +71,25 @@ def _draw_unified_frame(
     elif app.active_section == "CARE":
         cv2.putText(canvas, f"CARE Local URL: {app.care_view.local_url}", (30, y_top + 45), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (230, 230, 240), 1)
         cv2.putText(canvas, f"Token: {app.care_view.masked_token()} (Press T to toggle)", (30, y_top + 80), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (180, 220, 255), 1)
-        reqs = app.get_care_history(limit=8)
-        for idx, req in enumerate(reqs):
-            cv2.putText(canvas, f"- {req.get('request_type')} [{req.get('status')}] ({req.get('id')})", (30, y_top + 125 + idx * 32), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (210, 210, 220), 1)
-    else:  # SETTINGS
+        for idx, req in enumerate(app.get_care_history(limit=8)):
+            cv2.putText(canvas, f"- {req.get('request_type')} [{req.get('status')}] ({req.get('request_id')})", (30, y_top + 125 + idx * 32), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (210, 210, 220), 1)
+    else:
         t = app.telemetry
+        lat = app.latency_profiler.summary()
         lines = [
             f"Camera: {app.settings.camera_device} | Layout: {app.settings.active_layout} | Gaze Qualified: {app.settings.gaze_qualified}",
-            f"Filter Profile: {app.settings.filter_profile} | Dwell: {app.settings.dwell_seconds:.1f}s | Language: {app.settings.language}",
-            f"FPS: {t.fps:.1f} | Gaze: {t.gaze_latency_ms:.1f} ms | Hand: {t.hand_latency_ms:.1f} ms | CPU: {t.cpu_percent:.1f}% | RAM: {t.ram_mb:.1f} MB",
+            f"Filter: {app.settings.filter_profile} [F] | Sticky Focus: {app.settings.sticky_focus_enabled} | Dwell: {app.settings.dwell_seconds:.1f}s",
+            f"FPS: {t.fps:.1f} | Gaze: {t.gaze_latency_ms:.1f}ms | Hand: {t.hand_latency_ms:.1f}ms | CPU: {t.cpu_percent:.1f}% | RAM: {t.ram_mb:.1f}MB",
+            f"Median ms - Capture: {lat['camera_capture_ms']['median_ms']:.1f} | Landmark: {lat['face_landmark_ms']['median_ms']:.1f} | V4: {lat['v4_onnx_ms']['median_ms']:.1f}",
         ]
         for idx, line in enumerate(lines):
-            cv2.putText(canvas, line, (30, y_top + 45 + idx * 42), cv2.FONT_HERSHEY_SIMPLEX, 0.62, (220, 230, 240), 1)
+            cv2.putText(canvas, line, (30, y_top + 45 + idx * 40), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (220, 230, 240), 1)
 
     if frame_bgr is not None:
         pip = cv2.resize(cv2.flip(frame_bgr, 1), (240, 180))
         canvas[height - 196 : height - 16, width - 256 : width - 16] = pip
 
-    if gaze_xy is not None:
+    if gaze_xy is not None and not app.settings.minimal_cursor:
         gx, gy = int(gaze_xy[0] * width), int(gaze_xy[1] * height)
         cv2.circle(canvas, (gx, gy), 10, (0, 220, 255), 2)
     return canvas
@@ -106,35 +105,34 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--filter-profile", default="Original", choices=("Original", "Balanced", "Stable", "Responsive", "baseline", "steady"))
     args = parser.parse_args(argv)
 
-    hand_eng = HandGestureEngine()
     boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=args.filter_profile))
     app = ArgusUnifiedApp(
         enable_lan=args.enable_lan,
         start_care_server=True,
         gaze_boundary=boundary,
-        hand_engine=hand_eng,
+        hand_engine=None,  # Lazy initialization when DRIVE is selected
     )
+    app.settings.filter_profile = boundary.filter_profile
 
     if args.smoke or (args.headless and args.no_camera):
         app.refresh_telemetry(fps=0.0, gaze_latency_ms=0.0)
         print(
             f"[ARGUS UNIFIED OK] Section={app.active_section} | CareURL={app.care_view.local_url} | "
-            f"Motors=DISABLED | RAM={app.telemetry.ram_mb:.1f}MB"
+            f"Motors=DISABLED | Filter={app.settings.filter_profile} | RAM={app.telemetry.ram_mb:.1f}MB"
         )
         app.shutdown()
         return 0
 
-    cam = None if args.no_camera else OpenCVCamera(camera_index=None if args.camera_device else 0, camera_device=args.camera_device, width=640, height=480, target_fps=30, fourcc="MJPG", buffer_size=1)
-    face_lm = None if args.no_camera else MediaPipeFaceLandmarker(FaceLandmarkerConfig())
-    gaze_eng = None if args.no_camera else GazeInferenceEngine(GazeInferenceConfig(backend="gazenet_v4_onnx"))
+    cam_idx = int(args.camera_device) if (args.camera_device and str(args.camera_device).isdigit()) else (None if args.camera_device else 0)
+    cam_dev = str(args.camera_device) if (args.camera_device and not str(args.camera_device).isdigit()) else None
+    cam = None if args.no_camera else OpenCVCamera(camera_index=cam_idx, camera_device=cam_dev, width=640, height=480, target_fps=30, fourcc="MJPG", buffer_size=1)
+    face_lm: Optional[MediaPipeFaceLandmarker] = None
+    gaze_eng: Optional[GazeInferenceEngine] = None
+    hand_eng: Optional[HandGestureEngine] = None
 
     try:
         if cam is not None:
             cam.open()
-            if face_lm is not None:
-                face_lm.initialize()
-            if gaze_eng is not None:
-                gaze_eng.initialize()
 
         win = "ARGUS Reach Unified"
         while True:
@@ -142,28 +140,65 @@ def main(argv: Optional[list[str]] = None) -> int:
             gaze_xy = None
             gaze_ms = 0.0
             if cam is not None:
-                ok, cf = cam.read()
-                if ok and cf is not None:
-                    frame = cf.image
+                t_cap0 = time.perf_counter()
+                cf = cam.read()
+                t_cap1 = time.perf_counter()
+                app.latency_profiler.record("camera_capture_ms", (t_cap1 - t_cap0) * 1000.0)
+
+                if cf is not None and cf.is_valid and cf.data is not None:
+                    frame = cf.data
+                    app.latency_profiler.record("frame_age_ms", max(0.0, (time.monotonic() - cf.timestamp_s) * 1000.0))
+
                     if app.active_section == "DRIVE":
-                        pred = hand_eng.process_frame(frame)
+                        if hand_eng is None:
+                            hand_eng = HandGestureEngine()
+                            app.hand_engine = hand_eng
+                        pred = hand_eng.process_frame(frame, timestamp_ms=int(round(cf.timestamp_s * 1000.0)))
                         app.step_drive_hand(pred)
-                    elif app.active_section == "ASK" and face_lm is not None and gaze_eng is not None:
-                        lm_res = face_lm.process_frame(frame)
-                        g_res = gaze_eng.infer(frame, lm_res)
+                    elif app.active_section == "ASK":
+                        if face_lm is None:
+                            face_lm = MediaPipeFaceLandmarker(FaceLandmarkerConfig())
+                            face_lm.initialize()
+                        if gaze_eng is None:
+                            gaze_eng = GazeInferenceEngine(GazeInferenceConfig(backend="gazenet_v4_onnx"))
+                            gaze_eng.initialize()
+                        lm_res = face_lm.process_frame(cf)
+                        app.latency_profiler.record("face_landmark_ms", lm_res.inference_latency_ms)
+                        g_res = gaze_eng.predict(frame, lm_res, timestamp_s=cf.timestamp_s, raw_face_landmarks=face_lm.last_raw_landmarks)
                         gaze_ms = g_res.inference_latency_ms
+                        app.latency_profiler.record("v4_onnx_ms", gaze_ms)
+
+                        t_f0 = time.perf_counter()
                         feat = extract_screen_feature_vector(lm_res, g_res, include_geom_with_neural=True)
+                        app.latency_profiler.record("hybrid_feature_ms", (time.perf_counter() - t_f0) * 1000.0)
+
                         if feat is not None and g_res.yaw_rad is not None and g_res.pitch_rad is not None:
-                            nx = max(0.0, min(1.0, 0.5 + float(g_res.yaw_rad)))
-                            ny = max(0.0, min(1.0, 0.5 - float(g_res.pitch_rad)))
-                            bx, by = boundary.apply_boundary(nx, ny, confidence=g_res.confidence)
-                            if bx is not None and by is not None:
-                                gaze_xy = (bx, by)
+                            raw_xy = (max(0.0, min(1.0, 0.5 + float(g_res.yaw_rad))), max(0.0, min(1.0, 0.5 - float(g_res.pitch_rad))))
+                            t_flt0 = time.perf_counter()
+                            fx, fy = boundary.apply_boundary(raw_xy[0], raw_xy[1], confidence=g_res.confidence, timestamp_s=cf.timestamp_s)
+                            app.latency_profiler.record("cursor_filter_ms", (time.perf_counter() - t_flt0) * 1000.0)
+
+                            t_int0 = time.perf_counter()
+                            targets = [StickyTargetRect(b.label, b.x1, b.y1, b.x2, b.y2) for b in app.patient_ui.buttons]
+                            snap = app.sticky_focus.update(
+                                valid=(fx is not None and fy is not None),
+                                timestamp_s=cf.timestamp_s,
+                                raw_xy=raw_xy,
+                                calibrated_xy=raw_xy,
+                                filtered_xy=(fx, fy) if (fx is not None and fy is not None) else None,
+                                targets=targets,
+                            )
+                            app.latency_profiler.record("target_interaction_ms", (time.perf_counter() - t_int0) * 1000.0)
+                            gaze_xy = snap.visual_xy
+                        else:
+                            app.sticky_focus.update(valid=False, timestamp_s=cf.timestamp_s, raw_xy=None, calibrated_xy=None, filtered_xy=None, targets=())
 
             app.refresh_telemetry(fps=(cam.measured_fps if cam is not None else 0.0), gaze_latency_ms=gaze_ms)
             if not args.headless:
+                t_ren0 = time.perf_counter()
                 vis = _draw_unified_frame(app, frame, gaze_xy)
                 cv2.imshow(win, vis)
+                app.latency_profiler.record("ui_render_ms", (time.perf_counter() - t_ren0) * 1000.0)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), ord("Q"), 27):
                     break
@@ -178,15 +213,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 time.sleep(0.02)
     finally:
-        if cam is not None:
-            cam.close()
-        if face_lm is not None:
-            face_lm.close()
-        if gaze_eng is not None:
-            gaze_eng.close()
-        app.shutdown()
+        for res, method in ((cam, "release"), (face_lm, "close"), (app, "shutdown")):
+            if res is not None:
+                try:
+                    getattr(res, method)()
+                except Exception:
+                    pass
         if not args.headless:
-            cv2.destroyAllWindows()
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
     return 0
 
 
