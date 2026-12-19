@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from src.camera.base import CameraFrame
+from src.eye.base import EyeState
+from src.eye.blink_detector import TimestampBlinkDetector
 from src.eye.mediapipe_face_landmarker import FaceLandmarkerConfig, MediaPipeFaceLandmarker
 from src.gaze.calibration_guard import detect_degenerate_mapping, grouped_visit_cv_select, retain_previous_if_valid
 from src.gaze.calibration_registry import CalibrationRegistry, capture_signature
@@ -82,6 +84,7 @@ class LiveGazeController:
 
         self.face_lm: Optional[MediaPipeFaceLandmarker] = None
         self.gaze_eng: Optional[GazeInferenceEngine] = None
+        self.blink_detector = TimestampBlinkDetector()
         self.registry = CalibrationRegistry()
         self.calibrator: Optional[Any] = None
         self.loaded_profile: Optional[Dict[str, Any]] = None
@@ -97,8 +100,10 @@ class LiveGazeController:
         self._val_xy: List[Tuple[float, float]] = []
         self._settle_until_s: float = 0.0
         self._next_sample_s: float = 0.0
-        self._prev_vec: Optional[np.ndarray] = None
+        self._prev_vec: Optional[Tuple[float, float, float, float]] = None
         self._cur_target_samples: int = 0
+        self._target_reject_count: int = 0
+        self._target_started_s: float = 0.0
 
         self._dwell_target: Optional[str] = None
         self._dwell_elapsed_s: float = 0.0
@@ -223,6 +228,8 @@ class LiveGazeController:
         self._settle_until_s = now + 0.75
         self._next_sample_s = self._settle_until_s
         self._cur_target_samples = 0
+        self._target_reject_count = 0
+        self._target_started_s = now
 
     def cancel_calibration(self) -> None:
         self.cal_state.active = False
@@ -258,12 +265,24 @@ class LiveGazeController:
         self.app.latency_profiler.record("face_landmark_ms", lm_res.inference_latency_ms)
 
         if not lm_res.face_detected or not lm_res.valid:
+            self.blink_detector.reset_ongoing_closure()
             self.app.gaze_boundary.reset()
             self.app.sticky_focus.update(valid=False, timestamp_s=cf.timestamp_s, raw_xy=None, calibrated_xy=None, filtered_xy=None, targets=())
             self.reset_dwell()
+            if self.cal_state.active:
+                self.cal_state.sampling = False
+                self.cal_state.status_text = "Face not detected — look toward camera"
             return LiveGazeFrameState(face_detected=False, eyes_open=False, tracking_state="TRACKING_LOST", gaze_latency_ms=lm_res.inference_latency_ms)
 
-        g_res = self.gaze_eng.predict(cf.data, lm_res, timestamp_s=cf.timestamp_s, raw_face_landmarks=self.face_lm.last_raw_landmarks)
+        eye_m = self.blink_detector.update_from_face_result(lm_res, cf.timestamp_s)
+        eye_state = eye_m.state if eye_m.state != EyeState.UNKNOWN else EyeState.OPEN
+        g_res = self.gaze_eng.predict(
+            cf.data,
+            lm_res,
+            timestamp_s=cf.timestamp_s,
+            eye_state=eye_state,
+            raw_face_landmarks=self.face_lm.last_raw_landmarks,
+        )
         self.app.latency_profiler.record("v4_onnx_ms", g_res.inference_latency_ms)
 
         t_f0 = time.perf_counter()
@@ -274,11 +293,14 @@ class LiveGazeController:
             self.app.gaze_boundary.reset()
             self.app.sticky_focus.update(valid=False, timestamp_s=cf.timestamp_s, raw_xy=None, calibrated_xy=None, filtered_xy=None, targets=())
             self.reset_dwell()
+            if self.cal_state.active:
+                self.cal_state.sampling = False
+                self.cal_state.status_text = f"Waiting for open eyes ({eye_state.value})..."
             return LiveGazeFrameState(face_detected=True, eyes_open=False, tracking_state="BLINK_HOLD", confidence=g_res.confidence, gaze_latency_ms=g_res.inference_latency_ms)
 
         # Calibration step takes priority when active
         if self.cal_state.active:
-            self._step_calibration(feat, lm_res)
+            self._step_calibration(feat, lm_res, eye_state)
             return LiveGazeFrameState(
                 face_detected=True,
                 eyes_open=True,
@@ -379,31 +401,56 @@ class LiveGazeController:
             gaze_latency_ms=round(lm_res.inference_latency_ms + g_res.inference_latency_ms, 2),
         )
 
-    def _step_calibration(self, feat: np.ndarray, lm_res: Any) -> None:
+    def _step_calibration(self, feat: np.ndarray, lm_res: Any, eye_state: EyeState = EyeState.OPEN) -> None:
         now = time.monotonic()
         if now < self._settle_until_s:
             self.cal_state.sampling = False
-            self.cal_state.status_text = f"Hold gaze on {self.cal_state.target_label} ({self.cal_state.stage} {self.cal_state.target_index + 1}/{self.cal_state.total_targets})..."
+            self.cal_state.status_text = (
+                f"Hold gaze on {self.cal_state.target_label} "
+                f"({self.cal_state.stage} {self.cal_state.target_index + 1}/{self.cal_state.total_targets})..."
+            )
             return
         if now < self._next_sample_s:
             return
         self.cal_state.sampling = True
         geom = getattr(lm_res, "eye_geometry", None)
-        ok_q, _reason, vec_c = check_sample_quality(feat, geom, self._prev_vec)
+        ok_q, reason, vec_c = check_sample_quality(
+            geom,
+            eye_state=eye_state,
+            prev_vec=self._prev_vec,
+            duplicate_eps=0.001,
+        )
         if not ok_q or vec_c is None:
-            self._next_sample_s = now + 0.05
+            self._target_reject_count += 1
+            if self._target_reject_count >= 25 or (now - self._target_started_s) > 12.0:
+                self._prev_vec = None
+                self._target_reject_count = 0
+                self._target_started_s = now
+                self._settle_until_s = now + 0.50
+                self._next_sample_s = self._settle_until_s
+                self.cal_state.status_text = f"Retrying target ({reason}) — keep head steady"
+            else:
+                self.cal_state.status_text = f"Collecting {self.cal_state.target_label} (skip: {reason})"
+                self._next_sample_s = now + 0.05
             return
+
+        self._target_reject_count = 0
         self._prev_vec = vec_c
+        feat_7d = np.asarray(feat, dtype=np.float32).reshape(-1)
         tx, ty = self.cal_state.target_xy
         if self.cal_state.stage == "FIT":
-            self._fit_feats.append(vec_c)
+            self._fit_feats.append(feat_7d)
             self._fit_xy.append((tx, ty))
             self._fit_visits.append(self.cal_state.target_index)
         else:
-            self._val_feats.append(vec_c)
+            self._val_feats.append(feat_7d)
             self._val_xy.append((tx, ty))
         self._cur_target_samples += 1
         self.cal_state.samples_collected = self._cur_target_samples
+        self.cal_state.status_text = (
+            f"Capturing {self.cal_state.target_label} "
+            f"({self._cur_target_samples}/{self.cal_state.samples_needed})"
+        )
         self._next_sample_s = now + 0.06
 
         if self._cur_target_samples >= self.cal_state.samples_needed:
@@ -412,6 +459,9 @@ class LiveGazeController:
     def _advance_calibration_target(self, now: float) -> None:
         cur_list = self._fit_targets if self.cal_state.stage == "FIT" else self._val_targets
         nxt = self.cal_state.target_index + 1
+        self._target_reject_count = 0
+        self._target_started_s = now
+        self._prev_vec = None
         if nxt < len(cur_list):
             self.cal_state.target_index = nxt
             self.cal_state.target_label = cur_list[nxt][0]
@@ -438,77 +488,109 @@ class LiveGazeController:
 
     def _finalize_calibration(self) -> None:
         self.cal_state.active = False
-        X_fit = np.asarray(self._fit_feats, dtype=np.float32)
-        Y_fit = np.asarray(self._fit_xy, dtype=np.float32)
-        X_val = np.asarray(self._val_feats, dtype=np.float32)
-        Y_val = np.asarray(self._val_xy, dtype=np.float32)
-        sw, sh = (1280, 840)
-        if "x" in self.screen_geometry:
-            try:
-                sw, sh = (int(v) for v in self.screen_geometry.lower().split("x", 1))
-            except Exception:
-                pass
+        try:
+            X_fit = np.asarray(self._fit_feats, dtype=np.float32)
+            Y_fit = np.asarray(self._fit_xy, dtype=np.float32)
+            X_val = np.asarray(self._val_feats, dtype=np.float32)
+            Y_val = np.asarray(self._val_xy, dtype=np.float32)
+            if len(X_fit) < 4 or len(X_val) < 2:
+                self.cal_state.last_summary = "FAILED (insufficient_samples)"
+                self.cal_state.status_text = "Calibration rejected: insufficient samples"
+                return
 
-        best_name, cal, _cv = grouped_visit_cv_select(
-            X_fit, Y_fit, self._fit_visits,
-            gaze_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
-        )
-        val_preds = cal.predict(X_val)
-        health = detect_degenerate_mapping(val_preds)
-        metrics = evaluate_screen_calibrator(best_name, cal, X_val, Y_val, display_size=(sw, sh))
-        layout_matrix = evaluate_calibration_layout_matrix(
-            {"recommended_mode": metrics.recommended_mode, "best_metrics": metrics},
-            cal,
-            X_val,
-            Y_val,
-            fit_points_count=len(self._fit_targets),
-        )
-
-        # Reject collapsed/degenerate continuous fit unless horizontal validation genuinely holds
-        if not health.valid and not layout_matrix["horizontal2_approved"]:
-            retained = retain_previous_if_valid(
-                self.loaded_profile,
-                expected_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
-                expected_camera_signature=self.camera_signature,
-                expected_checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
-                expected_screen_geometry=self.screen_geometry,
+            unique_fit_targets = len({(round(float(x), 3), round(float(y), 3)) for x, y in Y_fit})
+            div_ok, _sx, _sy, _cov, div_reasons = validate_calibration_diversity(
+                X_fit,
+                Y_fit,
+                expected_targets_count=max(1, unique_fit_targets),
+                horizontal_only=(self.cal_state.mode == "horizontal"),
             )
-            self.cal_state.last_summary = f"FAILED ({health.reason}; RMSE={metrics.screen_rmse_norm:.3f})"
-            if retained is None:
-                self.app.set_gaze_qualification(qualified=False, layouts=())
-            return
+            if not div_ok:
+                retained = retain_previous_if_valid(
+                    self.loaded_profile,
+                    expected_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
+                    expected_camera_signature=self.camera_signature,
+                    expected_checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
+                    expected_screen_geometry=self.screen_geometry,
+                )
+                reason_str = ", ".join(div_reasons)
+                self.cal_state.last_summary = f"REJECTED ({reason_str})"
+                self.cal_state.status_text = f"Calibration rejected: {reason_str}"
+                if retained is None:
+                    self.app.set_gaze_qualification(qualified=False, layouts=())
+                return
 
-        rec_mode = metrics.recommended_mode
-        if rec_mode == "DIAGNOSTIC_ONLY" and layout_matrix["horizontal2_approved"]:
-            rec_mode = "HORIZONTAL_ONLY"
-        elif rec_mode == "DIAGNOSTIC_ONLY" and layout_matrix["focus4_approved"]:
-            rec_mode = "DISCRETE_4_QUADRANT"
+            sw, sh = (1280, 840)
+            if "x" in self.screen_geometry:
+                try:
+                    sw, sh = (int(v) for v in self.screen_geometry.lower().split("x", 1))
+                except Exception:
+                    pass
 
-        dest = self.registry.save_profile(
-            cal,
-            user_id=self.user_id,
-            gaze_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
-            camera_signature=self.camera_signature,
-            recommended_mode=rec_mode,
-            validation_rmse_norm=float(metrics.screen_rmse_norm),
-            validation_ang_deg=float(metrics.estimated_angular_error_deg),
-            discrete_fallback_enabled=bool(layout_matrix["discrete_quadrant_fallback"]),
-            quadrant_accuracy=float(layout_matrix["quadrant_accuracy"]),
-            horizontal_only_approved=bool(layout_matrix["horizontal2_approved"]),
-            horizontal_accuracy=float(layout_matrix["horizontal_accuracy"]),
-            checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
-            screen_geometry=self.screen_geometry,
-            preprocessing_version=V4_PREPROCESSING,
-            layout_approvals=layout_matrix,
-        )
-        loaded = self.registry.load_profile(
-            user_id=self.user_id,
-            gaze_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
-            camera_signature=self.camera_signature,
-            checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
-            screen_geometry=self.screen_geometry,
-            preprocessing_version=V4_PREPROCESSING,
-        )
-        if loaded is not None:
-            self._apply_loaded_profile(loaded)
-        self.cal_state.status_text = f"Calibration saved: {dest.name} -> {rec_mode}"
+            best_name, cal, _cv = grouped_visit_cv_select(
+                X_fit, Y_fit, self._fit_visits,
+                gaze_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
+            )
+            val_preds = cal.predict(X_val)
+            health = detect_degenerate_mapping(val_preds)
+            metrics = evaluate_screen_calibrator(best_name, cal, X_val, Y_val, display_size=(sw, sh))
+            layout_matrix = evaluate_calibration_layout_matrix(
+                {"recommended_mode": metrics.recommended_mode, "best_metrics": metrics},
+                cal,
+                X_val,
+                Y_val,
+                fit_points_count=len(self._fit_targets),
+            )
+
+            # Reject collapsed/degenerate continuous fit unless horizontal validation genuinely holds
+            if not health.valid and not layout_matrix["horizontal2_approved"]:
+                retained = retain_previous_if_valid(
+                    self.loaded_profile,
+                    expected_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
+                    expected_camera_signature=self.camera_signature,
+                    expected_checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
+                    expected_screen_geometry=self.screen_geometry,
+                )
+                self.cal_state.last_summary = f"FAILED ({health.reason}; RMSE={metrics.screen_rmse_norm:.3f})"
+                self.cal_state.status_text = f"Calibration failed: {health.reason}"
+                if retained is None:
+                    self.app.set_gaze_qualification(qualified=False, layouts=())
+                return
+
+            rec_mode = metrics.recommended_mode
+            if rec_mode == "DIAGNOSTIC_ONLY" and layout_matrix["horizontal2_approved"]:
+                rec_mode = "HORIZONTAL_ONLY"
+            elif rec_mode == "DIAGNOSTIC_ONLY" and layout_matrix["focus4_approved"]:
+                rec_mode = "DISCRETE_4_QUADRANT"
+
+            dest = self.registry.save_profile(
+                cal,
+                user_id=self.user_id,
+                gaze_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
+                camera_signature=self.camera_signature,
+                recommended_mode=rec_mode,
+                validation_rmse_norm=float(metrics.screen_rmse_norm),
+                validation_ang_deg=float(metrics.estimated_angular_error_deg),
+                discrete_fallback_enabled=bool(layout_matrix["discrete_quadrant_fallback"]),
+                quadrant_accuracy=float(layout_matrix["quadrant_accuracy"]),
+                horizontal_only_approved=bool(layout_matrix["horizontal2_approved"]),
+                horizontal_accuracy=float(layout_matrix["horizontal_accuracy"]),
+                checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
+                screen_geometry=self.screen_geometry,
+                preprocessing_version=V4_PREPROCESSING,
+                layout_approvals=layout_matrix,
+            )
+            loaded = self.registry.load_profile(
+                user_id=self.user_id,
+                gaze_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
+                camera_signature=self.camera_signature,
+                checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
+                screen_geometry=self.screen_geometry,
+                preprocessing_version=V4_PREPROCESSING,
+            )
+            if loaded is not None:
+                self._apply_loaded_profile(loaded)
+            self.cal_state.status_text = f"Calibration saved: {dest.name} -> {rec_mode}"
+        except Exception as exc:
+            self.cal_state.last_summary = f"ERROR ({type(exc).__name__})"
+            self.cal_state.status_text = f"Calibration error: {exc}"

@@ -27,15 +27,18 @@ from src.runtime.unified_app import SECTIONS, ArgusUnifiedApp
 
 THEMES: Dict[str, Dict[str, str]] = {
     "navy_teal": {
-        "bg": "#081426",
-        "surface": "#0E223D",
-        "card": "#122E52",
-        "card_border": "#1E4B7A",
-        "next_card": "#0D9488",
-        "accent": "#0D9488",
+        "bg": "#0E1521",
+        "surface": "#182436",
+        "nav": "#192637",
+        "nav_active": "#154C60",
+        "card": "#182436",
+        "card_active": "#143E50",
+        "card_border": "#263850",
+        "next_card": "#124E63",
+        "accent": "#154C60",
         "accent_bright": "#22D3EE",
-        "text": "#FFFFFF",
-        "hindi": "#CBD5E1",
+        "text": "#F8FAFC",
+        "hindi": "#94A3B8",
         "muted": "#94A3B8",
         "danger": "#B91C1C",
         "warn": "#D97706",
@@ -44,12 +47,15 @@ THEMES: Dict[str, Dict[str, str]] = {
     "high_contrast": {
         "bg": "#000000",
         "surface": "#111827",
+        "nav": "#111827",
+        "nav_active": "#1E3A8A",
         "card": "#1F2937",
+        "card_active": "#143E50",
         "card_border": "#FACC15",
         "next_card": "#0284C7",
         "accent": "#00E5FF",
         "accent_bright": "#FACC15",
-        "text": "#FFFFFF",
+        "text": "#F8FAFC",
         "hindi": "#FDE047",
         "muted": "#E5E7EB",
         "danger": "#DC2626",
@@ -59,13 +65,16 @@ THEMES: Dict[str, Dict[str, str]] = {
     "light": {
         "bg": "#E2E8F0",
         "surface": "#FFFFFF",
-        "card": "#0F2942",
+        "nav": "#F1F5F9",
+        "nav_active": "#154C60",
+        "card": "#182436",
+        "card_active": "#143E50",
         "card_border": "#1E3A5F",
         "next_card": "#0D9488",
         "accent": "#0D9488",
-        "accent_bright": "#06B6D4",
-        "text": "#FFFFFF",
-        "hindi": "#E2E8F0",
+        "accent_bright": "#22D3EE",
+        "text": "#F8FAFC",
+        "hindi": "#CBD5E1",
         "muted": "#475569",
         "danger": "#B91C1C",
         "warn": "#D97706",
@@ -164,6 +173,17 @@ def _draw_vector_icon(canvas: tk.Canvas, label: str, cx: float, cy: float, size:
         canvas.create_oval(cx - 3, cy + s * 0.35, cx + 3, cy + s * 0.45, fill=color, outline="")
     elif label == "Rest Eyes":
         canvas.create_arc(cx - s * 0.85, cy - s * 0.35, cx + s * 0.85, cy + s * 0.55, start=180, extent=180, style=tk.ARC, outline=color, width=4)
+    elif label == "ASK":
+        canvas.create_polygon(cx - s * 0.8, cy - s * 0.65, cx + s * 0.8, cy - s * 0.65, cx + s * 0.8, cy + s * 0.35, cx - s * 0.1, cy + s * 0.35, cx - s * 0.5, cy + s * 0.75, cx - s * 0.45, cy + s * 0.35, cx - s * 0.8, cy + s * 0.35, outline=color, fill="", width=2)
+    elif label == "DRIVE":
+        canvas.create_oval(cx - s * 0.75, cy - s * 0.75, cx + s * 0.75, cy + s * 0.75, outline=color, width=2)
+        canvas.create_line(cx - s * 0.7, cy, cx + s * 0.7, cy, fill=color, width=2)
+        canvas.create_line(cx, cy, cx, cy + s * 0.7, fill=color, width=2)
+    elif label == "CARE":
+        canvas.create_polygon(cx, cy + s * 0.7, cx - s * 0.75, cy - s * 0.1, cx - s * 0.4, cy - s * 0.65, cx, cy - s * 0.25, cx + s * 0.4, cy - s * 0.65, cx + s * 0.75, cy - s * 0.1, outline=color, fill="", width=2)
+    elif label == "SETTINGS":
+        canvas.create_oval(cx - s * 0.65, cy - s * 0.65, cx + s * 0.65, cy + s * 0.65, outline=color, width=2)
+        canvas.create_oval(cx - s * 0.25, cy - s * 0.25, cx + s * 0.25, cy + s * 0.25, fill=color, outline="")
     else:
         canvas.create_oval(cx - s * 0.65, cy - s * 0.65, cx + s * 0.65, cy + s * 0.65, outline=color, width=3)
         canvas.create_oval(cx - s * 0.2, cy - s * 0.2, cx + s * 0.2, cy + s * 0.2, fill=color, outline="")
@@ -223,6 +243,9 @@ class ArgusDesktopApp:
         self._last_nav_advance_s: float = 0.0
         self._latest_gaze_state: LiveGazeFrameState = LiveGazeFrameState()
         self._camera_status_text: str = "CAMERA WAITING"
+        self.mouse_preview_four_card: bool = False
+        self._last_ask_draw_sig: Optional[Tuple[Any, ...]] = None
+        self.nav_canvases: Dict[str, tk.Canvas] = {}
 
         self._load_brand_logo()
         self._build_shell()
@@ -245,55 +268,58 @@ class ArgusDesktopApp:
         pal = self._palette()
         self.root.configure(bg=pal["bg"])
 
-        self.header = tk.Frame(self.root, bg=pal["surface"], height=68, padx=16, pady=10)
+        self.header = tk.Frame(self.root, bg=pal["surface"], height=84, padx=20, pady=10)
         self.header.pack(fill="x", side="top")
 
+        brand_box = tk.Frame(self.header, bg=pal["surface"])
+        brand_box.pack(side="left", padx=(0, 18))
         if self._logo_photo is not None:
-            tk.Label(self.header, image=self._logo_photo, bg=pal["surface"]).pack(side="left", padx=(0, 14))
+            tk.Label(brand_box, image=self._logo_photo, bg=pal["surface"]).pack(anchor="w")
         else:
-            tk.Label(self.header, text="ARGUS REACH", font=self.font_title, bg=pal["surface"], fg=pal["accent_bright"]).pack(side="left", padx=(0, 14))
+            tk.Label(brand_box, text="ARGUS REACH", font=self.font_title, bg=pal["surface"], fg=pal["accent_bright"]).pack(anchor="w")
+        tk.Label(brand_box, text="Assistive Communication", font=self.font_small, bg=pal["surface"], fg=pal["muted"]).pack(anchor="w")
 
-        self.nav_buttons: Dict[str, tk.Button] = {}
-        for idx, sec in enumerate(SECTIONS, 1):
-            btn = tk.Button(
-                self.header,
-                text=f"[{idx}] {sec}",
-                font=self.font_sub,
-                relief="flat",
-                padx=16,
-                pady=8,
-                cursor="hand2",
-                command=lambda s=sec: self.select_section(s),
-            )
-            btn.pack(side="left", padx=4)
-            self.nav_buttons[sec] = btn
+        nav_holder = tk.Frame(self.header, bg=pal["surface"])
+        nav_holder.pack(side="left", padx=8)
+        self.nav_canvases = {}
+        for sec in SECTIONS:
+            nc = tk.Canvas(nav_holder, width=106, height=58, bg=pal["surface"], highlightthickness=0, cursor="hand2")
+            nc.pack(side="left", padx=6)
+            nc.bind("<Button-1>", lambda _e, s=sec: self.select_section(s))
+            self.nav_canvases[sec] = nc
 
-        self.cal_header_btn = tk.Button(
+        self.status_pill = tk.Label(
             self.header,
-            text="Calibrate Eyes [C]",
+            text="CAMERA WAITING",
             font=self.font_small,
-            bg=pal["accent"],
-            fg="#FFFFFF",
-            relief="flat",
-            padx=14,
+            bg=pal["nav"],
+            fg=pal["accent_bright"],
+            padx=12,
             pady=8,
-            cursor="hand2",
-            command=lambda: self.start_calibration("full_16"),
         )
-        self.cal_header_btn.pack(side="right", padx=6)
-
-        self.status_pill = tk.Label(self.header, text="MOTORS DISABLED", font=self.font_small, bg=pal["card"], fg=pal["accent_bright"], padx=10, pady=6)
         self.status_pill.pack(side="right", padx=6)
 
         self.estop_banner = tk.Label(self.root, text="", font=self.font_sub, bg=pal["danger"], fg="#FFFFFF", pady=6)
 
-        self.body = tk.Frame(self.root, bg=pal["bg"], padx=24, pady=14)
+        self.body = tk.Frame(self.root, bg=pal["bg"], padx=28, pady=16)
         self.body.pack(fill="both", expand=True)
 
-        self.footer = tk.Frame(self.root, bg=pal["surface"], height=36, padx=16, pady=6)
+        self.footer = tk.Frame(self.root, bg=pal["surface"], height=36, padx=20, pady=6)
         self.footer.pack(fill="x", side="bottom")
         self.footer_lbl = tk.Label(self.footer, text="", font=self.font_small, bg=pal["surface"], fg=pal["muted"])
         self.footer_lbl.pack(side="left")
+
+    def _draw_nav_cards(self) -> None:
+        pal = self._palette()
+        for sec, nc in self.nav_canvases.items():
+            nc.configure(bg=pal["surface"])
+            nc.delete("all")
+            active = sec == self.app.active_section
+            fill_c = pal["nav_active"] if active else pal["nav"]
+            out_c = pal["accent_bright"] if active else pal["card_border"]
+            _draw_rounded_rect(nc, 2, 2, 104, 56, radius=16, fill=fill_c, outline=out_c, width=2 if active else 1)
+            _draw_vector_icon(nc, sec, 53, 21, 10, pal["accent_bright"] if active else pal["text"])
+            nc.create_text(53, 43, text=sec.title(), fill=pal["text"], font=(self.ui_font_family, 10, "bold" if active else "normal"))
 
     def _bind_keys(self) -> None:
         for idx, sec in enumerate(SECTIONS, 1):
@@ -356,6 +382,8 @@ class ArgusDesktopApp:
         self._card_bounds_norm.clear()
 
     def _cards_per_page(self) -> int:
+        if self.mouse_preview_four_card and not self.app.settings.gaze_qualified:
+            return 4
         layout = self.app.settings.active_layout
         if layout in ("horizontal2", "reach_horizontal"):
             return 2
@@ -363,34 +391,49 @@ class ArgusDesktopApp:
             return 4
         return 2
 
+    def _has_critical_error(self) -> bool:
+        txt = (self._camera_status_text or "").upper()
+        return any(tok in txt for tok in ("ERROR", "FAILED", "OFFLINE"))
+
     def _refresh_footer(self) -> None:
         self.app.refresh_telemetry(fps=self.app.telemetry.fps, gaze_latency_ms=self._latest_gaze_state.gaze_latency_ms)
         gs = self._latest_gaze_state
-        cal_txt = self.gaze_controller.cal_state.last_summary if self.gaze_controller else ("QUALIFIED" if self.app.settings.gaze_qualified else "SIMULATION ONLY")
-        self.footer_lbl.configure(
-            text=(
-                f"{self._camera_status_text}  |  Tracking: {gs.tracking_state}  |  "
-                f"Filter: {self.app.settings.filter_profile} [F]  |  "
-                f"Calibration: {cal_txt}  |  "
-                f"FPS: {self.app.telemetry.fps:.1f}  |  RAM: {self.app.telemetry.ram_mb:.1f} MB"
-            )
+        pal = self._palette()
+        mode_tag = "DEMO MODE" if self.app.demo_mode else "MOTORS DISABLED"
+        self.status_pill.configure(
+            text=f"{self._camera_status_text}  •  {gs.tracking_state}",
+            fg=pal["danger"] if self._has_critical_error() else pal["accent_bright"],
         )
-        mode_tag = "DEMO MODE (ISOLATED)" if self.app.demo_mode else "MOTORS DISABLED"
-        self.status_pill.configure(text=f"{mode_tag} | {self._camera_status_text}")
+        if self.app.active_section == "ASK":
+            cal_txt = self.gaze_controller.cal_state.last_summary if self.gaze_controller else ("QUALIFIED" if self.app.settings.gaze_qualified else "SIMULATION ONLY")
+            self.footer_lbl.configure(
+                text=f"{mode_tag}  •  Calibration: {cal_txt}  •  Tracking: {gs.tracking_state}"
+            )
+        else:
+            cal_txt = self.gaze_controller.cal_state.last_summary if self.gaze_controller else ("QUALIFIED" if self.app.settings.gaze_qualified else "SIMULATION ONLY")
+            self.footer_lbl.configure(
+                text=(
+                    f"{self._camera_status_text}  |  Tracking: {gs.tracking_state}  |  "
+                    f"Filter: {self.app.settings.filter_profile} [F]  |  "
+                    f"Calibration: {cal_txt}  |  "
+                    f"FPS: {self.app.telemetry.fps:.1f}  |  RAM: {self.app.telemetry.ram_mb:.1f} MB"
+                )
+            )
+        if self.app.estop_latched:
+            self.estop_banner.configure(text="EMERGENCY STOP LATCHED — Press [R] or Reset E-STOP in DRIVE", bg=pal["danger"])
+            self.estop_banner.pack(fill="x", before=self.body)
+        elif self._has_critical_error():
+            self.estop_banner.configure(text=f"SYSTEM ALERT: {self._camera_status_text}", bg=pal["danger"])
+            self.estop_banner.pack(fill="x", before=self.body)
+        else:
+            self.estop_banner.pack_forget()
 
     def render_current_section(self) -> None:
         pal = self._palette()
         self.root.configure(bg=pal["bg"])
         self.body.configure(bg=pal["bg"])
-        for sec, btn in self.nav_buttons.items():
-            active = sec == self.app.active_section
-            btn.configure(bg=pal["accent"] if active else pal["card"], fg="#FFFFFF" if active else pal["text"])
-
-        if self.app.estop_latched:
-            self.estop_banner.configure(text="EMERGENCY STOP LATCHED — Press [R] or Reset E-STOP in DRIVE")
-            self.estop_banner.pack(fill="x", before=self.body)
-        else:
-            self.estop_banner.pack_forget()
+        self._draw_nav_cards()
+        self._last_ask_draw_sig = None
 
         self._clear_body()
         sec = self.app.active_section
@@ -408,13 +451,37 @@ class ArgusDesktopApp:
     def _render_ask_canvas_host(self) -> None:
         pal = self._palette()
         top_bar = tk.Frame(self.body, bg=pal["bg"])
-        top_bar.pack(fill="x", pady=(0, 8))
+        top_bar.pack(fill="x", pady=(0, 10))
 
-        tk.Label(top_bar, text="What do you need?  |  आपको क्या चाहिए?", font=self.font_title, bg=pal["bg"], fg=pal["text"]).pack(side="left")
+        title_col = tk.Frame(top_bar, bg=pal["bg"])
+        title_col.pack(side="left")
+        tk.Label(title_col, text="What do you need?", font=self.font_title, bg=pal["bg"], fg=pal["text"]).pack(anchor="w")
+        tk.Label(title_col, text="Look at an option to select it", font=self.font_small, bg=pal["bg"], fg=pal["muted"]).pack(anchor="w")
 
-        tk.Button(top_bar, text="Rest Eyes" if not self.rest_eyes_paused else "Resume Eyes", font=self.font_small, bg=pal["warn"] if self.rest_eyes_paused else pal["surface"], fg="#FFFFFF" if self.rest_eyes_paused else pal["text"], relief="flat", padx=12, pady=6, command=self._toggle_rest_eyes).pack(side="right", padx=4)
-        tk.Button(top_bar, text="Horiz Cal [H]", font=self.font_small, bg=pal["surface"], fg=pal["accent_bright"], relief="flat", padx=12, pady=6, command=lambda: self.start_calibration("horizontal")).pack(side="right", padx=4)
-        tk.Button(top_bar, text="4-Target [4]", font=self.font_small, bg=pal["surface"], fg=pal["accent_bright"], relief="flat", padx=12, pady=6, command=lambda: self.start_calibration("four_target")).pack(side="right", padx=4)
+        tk.Button(
+            top_bar,
+            text="Rest Eyes" if not self.rest_eyes_paused else "Resume Eyes",
+            font=self.font_small,
+            bg=pal["warn"] if self.rest_eyes_paused else pal["nav"],
+            fg=pal["text"],
+            relief="flat",
+            padx=14,
+            pady=8,
+            cursor="hand2",
+            command=self._toggle_rest_eyes,
+        ).pack(side="right", padx=6)
+        tk.Button(
+            top_bar,
+            text="Calibrate",
+            font=self.font_small,
+            bg=pal["nav_active"],
+            fg=pal["text"],
+            relief="flat",
+            padx=16,
+            pady=8,
+            cursor="hand2",
+            command=lambda: self.start_calibration("full_16"),
+        ).pack(side="right", padx=6)
 
         self._ask_canvas = tk.Canvas(self.body, bg=pal["bg"], highlightthickness=0)
         self._ask_canvas.pack(fill="both", expand=True)
@@ -520,20 +587,28 @@ class ArgusDesktopApp:
                 x1, y1, x2, y2 = nx1 * w, ny1 * h, nx2 * w, ny2 * h
                 is_foc = gs.active_target == lbl
                 is_next = lbl == "Next"
-                fill_col = pal["next_card"] if is_next else pal["card"]
+                fill_col = pal.get("card_active", pal["accent"]) if is_foc else (pal["next_card"] if is_next else pal["card"])
                 outline_col = pal["accent_bright"] if is_foc else pal["card_border"]
-                _draw_rounded_rect(c, x1, y1, x2, y2, radius=26, fill=fill_col, outline=outline_col, width=5 if is_foc else 2)
-                _draw_vector_icon(c, lbl, 0.5 * (x1 + x2), y1 + (y2 - y1) * 0.34, 28, "#FFFFFF")
-                c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.62, text=lbl, fill="#FFFFFF", font=(self.ui_font_family, 24, "bold"))
+                _draw_rounded_rect(c, x1, y1, x2, y2, radius=26, fill=fill_col, outline=outline_col, width=4 if is_foc else 2)
+                _draw_vector_icon(c, lbl, 0.5 * (x1 + x2), y1 + (y2 - y1) * 0.34, 28, pal["accent_bright"] if is_foc else pal["text"])
+                c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.61, text=lbl, fill=pal["text"], font=(self.ui_font_family, 24, "bold"))
                 if self.app.settings.language != "en":
                     hi = HINDI_ONLY_MAP.get(lbl, lbl)
-                    c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.78, text=hi, fill=pal["hindi"], font=(self.ui_font_family, 16))
+                    c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.77, text=hi, fill=pal["hindi"], font=(self.ui_font_family, 15))
                 if is_foc and gs.dwell_progress > 0.0:
-                    c.create_rectangle(x1 + 24, y2 - 20, x1 + 24 + (x2 - x1 - 48) * gs.dwell_progress, y2 - 10, fill="#22D3EE", outline="")
+                    c.create_rectangle(x1 + 26, y2 - 20, x1 + 26 + (x2 - x1 - 52) * gs.dwell_progress, y2 - 11, fill=pal["accent_bright"], outline="")
                 self._card_bounds_norm.append(StickyTargetRect(lbl, nx1, ny1, nx2, ny2))
 
-            mode_str = "4-CARD QUALIFIED" if per_page >= 4 else ("HORIZONTAL QUALIFIED" if self.app.settings.gaze_qualified else "HORIZONTAL SIMULATION ONLY")
-            c.create_text(w * 0.5, h * 0.955, text=f"Page {self.ask_page + 1} / {total_pages}   •   {mode_str}   •   [C] Calibrate 16-Pt   [H] Horiz Cal", fill=pal["muted"], font=(self.ui_font_family, 12))
+            if self.mouse_preview_four_card and not self.app.settings.gaze_qualified:
+                mode_str = "MOUSE UI PREVIEW (4-CARD)"
+            elif per_page >= 4:
+                mode_str = "4-CARD QUALIFIED"
+            elif self.app.settings.gaze_qualified:
+                mode_str = "HORIZONTAL QUALIFIED"
+            else:
+                mode_str = "SIMULATION ONLY"
+            demo_tag = "DEMO MODE" if self.app.demo_mode else "ISOLATED"
+            c.create_text(w * 0.5, h * 0.955, text=f"Page {self.ask_page + 1} / {total_pages}   •   {mode_str}   •   {demo_tag}", fill=pal["muted"], font=(self.ui_font_family, 12))
 
         # 5. Live bounded gaze cursor overlay (visual_xy when active)
         vis_xy = gs.visual_xy or gs.filtered_xy
@@ -724,25 +799,30 @@ class ArgusDesktopApp:
         pal = self._palette()
         lat = self.app.latency_profiler.summary()
         cal_summary = self.gaze_controller.cal_state.last_summary if self.gaze_controller else "Unavailable"
+        cal_status = self.gaze_controller.cal_state.status_text if self.gaze_controller else ""
+        model_id = self.gaze_controller.gaze_eng.active_backend if (self.gaze_controller and self.gaze_controller.gaze_eng) else "gazenet_v4_onnx"
         info_lines = [
-            f"Camera: {self._camera_status_text} ({self.app.settings.camera_device})  |  Layout: {self.app.settings.active_layout}  |  Qualified: {self.app.settings.gaze_qualified}",
-            f"Calibration: {cal_summary}  |  Filter: {self.app.settings.filter_profile}  |  Sticky Focus: {self.app.settings.sticky_focus_enabled}",
-            f"Latency Median (ms) — Capture: {lat['camera_capture_ms']['median_ms']:.1f} | Landmark: {lat['face_landmark_ms']['median_ms']:.1f} | V4: {lat['v4_onnx_ms']['median_ms']:.1f} | Filter: {lat['cursor_filter_ms']['median_ms']:.3f}",
+            f"Camera: {self._camera_status_text} ({self.app.settings.camera_device})  |  FPS: {self.app.telemetry.fps:.1f}  |  RAM: {self.app.telemetry.ram_mb:.1f} MB",
+            f"Model: {model_id} (7D Hybrid)  |  Layout: {self.app.settings.active_layout}  |  Gaze Qualified: {self.app.settings.gaze_qualified}",
+            f"Calibration: {cal_summary}  ({cal_status})  |  Filter: {self.app.settings.filter_profile}  |  Sticky Focus: {self.app.settings.sticky_focus_enabled}",
+            f"Latency Median/P95 (ms) — Capture: {lat['camera_capture_ms']['median_ms']:.1f}/{lat['camera_capture_ms']['p95_ms']:.1f} | Landmark: {lat['face_landmark_ms']['median_ms']:.1f}/{lat['face_landmark_ms']['p95_ms']:.1f} | V4: {lat['v4_onnx_ms']['median_ms']:.1f}/{lat['v4_onnx_ms']['p95_ms']:.1f} | Filter: {lat['cursor_filter_ms']['median_ms']:.3f}",
         ]
         for line in info_lines:
-            tk.Label(self.body, text=line, font=self.font_sub, bg=pal["surface"], fg=pal["text"], anchor="w", padx=16, pady=8).pack(fill="x", pady=3)
+            tk.Label(self.body, text=line, font=self.font_small, bg=pal["surface"], fg=pal["text"], anchor="w", padx=16, pady=7).pack(fill="x", pady=3)
 
         cal_row = tk.Frame(self.body, bg=pal["bg"])
         cal_row.pack(fill="x", pady=8)
-        tk.Button(cal_row, text="16-Point Calibration [C]", font=self.font_small, bg=pal["accent"], fg="#FFFFFF", padx=14, pady=8, relief="flat", command=lambda: self.start_calibration("full_16")).pack(side="left", padx=5)
+        tk.Button(cal_row, text="16-Point Calibration [C]", font=self.font_small, bg=pal["nav_active"], fg=pal["text"], padx=14, pady=8, relief="flat", command=lambda: self.start_calibration("full_16")).pack(side="left", padx=5)
         tk.Button(cal_row, text="4-Target Calibration [4]", font=self.font_small, bg=pal["card"], fg=pal["text"], padx=14, pady=8, relief="flat", command=lambda: self.start_calibration("four_target")).pack(side="left", padx=5)
         tk.Button(cal_row, text="Horizontal Calibration [H]", font=self.font_small, bg=pal["card"], fg=pal["text"], padx=14, pady=8, relief="flat", command=lambda: self.start_calibration("horizontal")).pack(side="left", padx=5)
+        prev_lbl = "4-Card Mouse Preview: ON" if self.mouse_preview_four_card else "4-Card Mouse Preview: OFF"
+        tk.Button(cal_row, text=prev_lbl, font=self.font_small, bg=pal["warn"] if self.mouse_preview_four_card else pal["card"], fg=pal["text"], padx=14, pady=8, relief="flat", command=self._toggle_mouse_preview).pack(side="right", padx=5)
 
         ctrl_row = tk.Frame(self.body, bg=pal["bg"])
-        ctrl_row.pack(fill="x", pady=8)
+        ctrl_row.pack(fill="x", pady=6)
         for prof in ("Original", "Balanced", "Stable", "Responsive"):
             active = prof == self.app.settings.filter_profile
-            tk.Button(ctrl_row, text=prof, font=self.font_small, bg=pal["accent"] if active else pal["card"], fg="#FFFFFF" if active else pal["text"], padx=14, pady=8, relief="flat", command=lambda p=prof: self.app.set_filter_profile(p) and self.render_current_section()).pack(side="left", padx=5)
+            tk.Button(ctrl_row, text=prof, font=self.font_small, bg=pal["nav_active"] if active else pal["card"], fg=pal["text"], padx=14, pady=8, relief="flat", command=lambda p=prof: self.app.set_filter_profile(p) and self.render_current_section()).pack(side="left", padx=5)
 
         theme_row = tk.Frame(self.body, bg=pal["bg"])
         theme_row.pack(fill="x", pady=6)
@@ -753,6 +833,10 @@ class ArgusDesktopApp:
 
         self._settings_preview_label = tk.Label(self.body, bg="#050B14", text="Camera Diagnostic Preview (Settings Only)", fg=pal["muted"], font=self.font_small)
         self._settings_preview_label.pack(fill="both", expand=True, pady=(8, 0))
+
+    def _toggle_mouse_preview(self) -> None:
+        self.mouse_preview_four_card = not self.mouse_preview_four_card
+        self.render_current_section()
 
     def _set_theme(self, theme: str) -> None:
         self.theme_name = theme
@@ -808,7 +892,27 @@ class ArgusDesktopApp:
                     self.cancel_confirmation(reason="tracking_loss")
 
             if self.app.active_section == "ASK":
-                self._redraw_ask_canvas()
+                cs = self.gaze_controller.cal_state if self.gaze_controller is not None else None
+                cal_sig = (cs.active, cs.stage, cs.target_index, cs.samples_collected, cs.sampling, cs.status_text) if cs is not None else None
+                vis_xy = gs.visual_xy or gs.filtered_xy
+                cur_px = (round(vis_xy[0], 3), round(vis_xy[1], 3)) if vis_xy is not None else None
+                rem_t = round(max(0.0, self.app.settings.confirmation_timeout_s - (time.monotonic() - self.confirmation_started_s)), 1) if self.confirmation_target is not None else None
+                draw_sig = (
+                    cal_sig,
+                    self.rest_eyes_paused,
+                    self.confirmation_target,
+                    rem_t,
+                    self.ask_page,
+                    self._cards_per_page(),
+                    gs.active_target,
+                    round(gs.dwell_progress, 2),
+                    gs.tracking_state,
+                    cur_px,
+                    self.app.settings.minimal_cursor,
+                )
+                if draw_sig != self._last_ask_draw_sig:
+                    self._last_ask_draw_sig = draw_sig
+                    self._redraw_ask_canvas()
             elif self.app.active_section == "DRIVE":
                 cur_sim = (self.app.drive_command.value, self.app.estop_latched)
                 if cur_sim != self._last_sim_state:
