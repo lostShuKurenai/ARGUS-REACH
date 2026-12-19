@@ -1,0 +1,22 @@
+{
+  "format_version": "nrl_argus_hand_ckpt_v2",
+  "model_variant": "v3_104d_std_mlp128_64",
+  "feature_schema_version": "v3_isotropic_flex_geom_104d",
+  "class_names": [
+    "open_palm",
+    "closed_fist",
+    "point_up",
+    "point_left",
+    "point_right",
+    "point_down",
+    "other_hand"
+  ],
+  "camera_mirrored": false,
+  "image_width": 640,
+  "image_height": 480,
+  "standardization_enabled": true,
+  "rejection_thresholds": {
+    "min_confidence": 0.75,
+    "min_margin": 0.15
+  }
+}
