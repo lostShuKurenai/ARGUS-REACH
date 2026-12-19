@@ -28,13 +28,13 @@ from src.runtime.unified_app import SECTIONS, ArgusUnifiedApp
 THEMES: Dict[str, Dict[str, str]] = {
     "navy_teal": {
         "bg": "#0E1521",
-        "surface": "#182436",
+        "surface": "#0E1521",
         "nav": "#192637",
         "nav_active": "#154C60",
         "card": "#182436",
         "card_active": "#143E50",
-        "card_border": "#263850",
-        "next_card": "#124E63",
+        "card_border": "#2C3B4E",
+        "next_card": "#182436",
         "accent": "#154C60",
         "accent_bright": "#22D3EE",
         "text": "#F8FAFC",
@@ -84,8 +84,8 @@ THEMES: Dict[str, Dict[str, str]] = {
 
 HINDI_ONLY_MAP: Dict[str, str] = {
     "Water": "पानी",
-    "Food": "भोजन",
-    "Medicine": "दवा",
+    "Food": "खाना",
+    "Medicine": "दवाई",
     "Washroom": "शौचालय",
     "Rest": "आराम",
     "Pain": "दर्द",
@@ -100,7 +100,7 @@ HINDI_ONLY_MAP: Dict[str, str] = {
     "Sleep": "नींद",
     "Yes": "हाँ",
     "No": "नहीं",
-    "Next": "अगला",
+    "Next": "आगे",
     "Previous": "पिछला",
     "Repeat": "दोहराएं",
     "Cancel": "रद्द करें",
@@ -146,47 +146,101 @@ def _draw_vector_icon(canvas: tk.Canvas, label: str, cx: float, cy: float, size:
     """Draw crisp geometric vector icons on Canvas (never broken emoji glyphs)."""
     s = size
     if label == "Water":
-        canvas.create_polygon(cx, cy - s, cx + s * 0.65, cy + s * 0.25, cx, cy + s * 0.9, cx - s * 0.65, cy + s * 0.25, smooth=True, fill=color, outline="")
+        # Primary droplet + small secondary droplet
+        canvas.create_polygon(
+            cx - s * 0.12, cy - s * 0.85,
+            cx + s * 0.42, cy + s * 0.15,
+            cx - s * 0.12, cy + s * 0.78,
+            cx - s * 0.66, cy + s * 0.15,
+            smooth=True, fill="", outline=color, width=3,
+        )
+        canvas.create_polygon(
+            cx + s * 0.48, cy - s * 0.65,
+            cx + s * 0.72, cy - s * 0.15,
+            cx + s * 0.48, cy + s * 0.18,
+            cx + s * 0.24, cy - s * 0.15,
+            smooth=True, fill="", outline=color, width=2,
+        )
     elif label == "Food":
-        canvas.create_arc(cx - s * 0.8, cy - s * 0.4, cx + s * 0.8, cy + s * 0.8, start=180, extent=180, fill=color, outline="")
-        canvas.create_line(cx - s * 0.5, cy - s * 0.65, cx + s * 0.5, cy - s * 0.65, fill=color, width=3)
+        # Fork (left) and knife (right)
+        fx = cx - s * 0.34
+        canvas.create_line(fx, cy - s * 0.15, fx, cy + s * 0.78, fill=color, width=3)
+        canvas.create_line(fx - s * 0.22, cy - s * 0.78, fx - s * 0.22, cy - s * 0.18, fill=color, width=2)
+        canvas.create_line(fx, cy - s * 0.78, fx, cy - s * 0.18, fill=color, width=2)
+        canvas.create_line(fx + s * 0.22, cy - s * 0.78, fx + s * 0.22, cy - s * 0.18, fill=color, width=2)
+        canvas.create_line(fx - s * 0.22, cy - s * 0.18, fx + s * 0.22, cy - s * 0.18, fill=color, width=2)
+        kx = cx + s * 0.34
+        canvas.create_line(kx, cy - s * 0.75, kx, cy + s * 0.78, fill=color, width=3)
+        canvas.create_arc(kx - s * 0.28, cy - s * 0.78, kx + s * 0.28, cy + s * 0.10, start=270, extent=180, style=tk.ARC, outline=color, width=3)
     elif label == "Medicine":
-        t = s * 0.28
-        canvas.create_rectangle(cx - t, cy - s * 0.8, cx + t, cy + s * 0.8, fill=color, outline="")
-        canvas.create_rectangle(cx - s * 0.8, cy - t, cx + s * 0.8, cy + t, fill=color, outline="")
+        # Tilted capsule pill with center divider
+        canvas.create_line(cx - s * 0.48, cy + s * 0.48, cx + s * 0.48, cy - s * 0.48, fill=color, width=10, capstyle=tk.ROUND)
+        canvas.create_line(cx - s * 0.48, cy + s * 0.48, cx + s * 0.48, cy - s * 0.48, fill="#0E1521", width=5, capstyle=tk.ROUND)
+        canvas.create_line(cx - s * 0.24, cy - s * 0.24, cx + s * 0.24, cy + s * 0.24, fill=color, width=3)
     elif label == "Next":
-        canvas.create_line(cx - s * 0.7, cy, cx + s * 0.55, cy, fill=color, width=5)
-        canvas.create_polygon(cx + s * 0.8, cy, cx + s * 0.15, cy - s * 0.55, cx + s * 0.15, cy + s * 0.55, fill=color, outline="")
+        canvas.create_oval(cx - s * 0.78, cy - s * 0.78, cx + s * 0.78, cy + s * 0.78, outline=color, width=3)
+        canvas.create_line(cx - s * 0.42, cy, cx + s * 0.36, cy, fill=color, width=3)
+        canvas.create_line(cx + s * 0.08, cy - s * 0.28, cx + s * 0.40, cy, cx + s * 0.08, cy + s * 0.28, fill=color, width=3)
     elif label in ("Confirm", "Yes"):
-        canvas.create_oval(cx - s * 0.85, cy - s * 0.85, cx + s * 0.85, cy + s * 0.85, outline=color, width=4)
-        canvas.create_line(cx - s * 0.45, cy + s * 0.05, cx - s * 0.1, cy + s * 0.42, cx + s * 0.5, cy - s * 0.35, fill=color, width=5)
+        canvas.create_oval(cx - s * 0.82, cy - s * 0.82, cx + s * 0.82, cy + s * 0.82, outline=color, width=4)
+        canvas.create_line(cx - s * 0.42, cy + s * 0.05, cx - s * 0.08, cy + s * 0.40, cx + s * 0.48, cy - s * 0.34, fill=color, width=4)
     elif label in ("Cancel", "No"):
-        canvas.create_oval(cx - s * 0.85, cy - s * 0.85, cx + s * 0.85, cy + s * 0.85, outline=color, width=4)
-        canvas.create_line(cx - s * 0.42, cy - s * 0.42, cx + s * 0.42, cy + s * 0.42, fill=color, width=5)
-        canvas.create_line(cx + s * 0.42, cy - s * 0.42, cx - s * 0.42, cy + s * 0.42, fill=color, width=5)
+        canvas.create_oval(cx - s * 0.82, cy - s * 0.82, cx + s * 0.82, cy + s * 0.82, outline=color, width=4)
+        canvas.create_line(cx - s * 0.38, cy - s * 0.38, cx + s * 0.38, cy + s * 0.38, fill=color, width=4)
+        canvas.create_line(cx + s * 0.38, cy - s * 0.38, cx - s * 0.38, cy + s * 0.38, fill=color, width=4)
     elif label == "Repeat":
-        canvas.create_arc(cx - s * 0.75, cy - s * 0.75, cx + s * 0.75, cy + s * 0.75, start=30, extent=290, style=tk.ARC, outline=color, width=4)
-        canvas.create_polygon(cx + s * 0.75, cy - s * 0.1, cx + s * 0.35, cy - s * 0.45, cx + s * 0.9, cy - s * 0.55, fill=color)
+        canvas.create_arc(cx - s * 0.72, cy - s * 0.72, cx + s * 0.72, cy + s * 0.72, start=30, extent=290, style=tk.ARC, outline=color, width=3)
+        canvas.create_polygon(cx + s * 0.72, cy - s * 0.1, cx + s * 0.34, cy - s * 0.42, cx + s * 0.88, cy - s * 0.50, fill=color)
     elif label in ("Caregiver", "Call Caregiver", "Help"):
         canvas.create_oval(cx - s * 0.75, cy - s * 0.75, cx + s * 0.75, cy + s * 0.75, outline=color, width=3)
-        canvas.create_line(cx, cy - s * 0.45, cx, cy + s * 0.15, fill=color, width=5)
-        canvas.create_oval(cx - 3, cy + s * 0.35, cx + 3, cy + s * 0.45, fill=color, outline="")
+        canvas.create_line(cx, cy - s * 0.42, cx, cy + s * 0.15, fill=color, width=4)
+        canvas.create_oval(cx - 3, cy + s * 0.34, cx + 3, cy + s * 0.46, fill=color, outline="")
+    elif label == "Washroom":
+        canvas.create_rectangle(cx - s * 0.55, cy - s * 0.75, cx + s * 0.55, cy + s * 0.75, outline=color, width=3)
+        canvas.create_oval(cx + s * 0.24, cy - s * 0.05, cx + s * 0.38, cy + s * 0.09, fill=color, outline="")
+    elif label in ("Rest", "Sleep"):
+        canvas.create_arc(cx - s * 0.75, cy - s * 0.75, cx + s * 0.75, cy + s * 0.75, start=40, extent=250, style=tk.ARC, outline=color, width=3)
+        canvas.create_line(cx + s * 0.2, cy - s * 0.4, cx + s * 0.55, cy - s * 0.4, cx + s * 0.2, cy - s * 0.1, cx + s * 0.55, cy - s * 0.1, fill=color, width=2)
+    elif label == "Pain":
+        canvas.create_polygon(cx, cy - s * 0.82, cx + s * 0.78, cy + s * 0.68, cx - s * 0.78, cy + s * 0.68, fill="", outline=color, width=3)
+        canvas.create_line(cx, cy - s * 0.28, cx, cy + s * 0.22, fill=color, width=3)
+        canvas.create_oval(cx - 2, cy + s * 0.38, cx + 2, cy + s * 0.46, fill=color, outline="")
+    elif label == "Family":
+        canvas.create_oval(cx - s * 0.52, cy - s * 0.62, cx - s * 0.08, cy - s * 0.18, outline=color, width=3)
+        canvas.create_arc(cx - s * 0.68, cy - s * 0.12, cx + s * 0.08, cy + s * 0.75, start=0, extent=180, style=tk.ARC, outline=color, width=3)
+        canvas.create_oval(cx + s * 0.12, cy - s * 0.48, cx + s * 0.48, cy - s * 0.12, outline=color, width=3)
+        canvas.create_arc(cx - s * 0.02, cy - s * 0.02, cx + s * 0.62, cy + s * 0.75, start=0, extent=180, style=tk.ARC, outline=color, width=3)
+    elif label in ("Garden", "Outside"):
+        canvas.create_oval(cx - s * 0.45, cy - s * 0.45, cx + s * 0.45, cy + s * 0.45, outline=color, width=3)
+        for deg in range(0, 360, 45):
+            rad = math.radians(deg)
+            canvas.create_line(cx + math.cos(rad) * s * 0.60, cy + math.sin(rad) * s * 0.60, cx + math.cos(rad) * s * 0.85, cy + math.sin(rad) * s * 0.85, fill=color, width=2)
+    elif label == "Music":
+        canvas.create_oval(cx - s * 0.55, cy + s * 0.25, cx - s * 0.10, cy + s * 0.65, fill=color, outline="")
+        canvas.create_line(cx - s * 0.12, cy + s * 0.45, cx - s * 0.12, cy - s * 0.68, cx + s * 0.52, cy - s * 0.45, fill=color, width=3)
+    elif label == "Television":
+        canvas.create_rectangle(cx - s * 0.75, cy - s * 0.55, cx + s * 0.75, cy + s * 0.42, outline=color, width=3)
+        canvas.create_line(cx - s * 0.35, cy + s * 0.65, cx + s * 0.35, cy + s * 0.65, fill=color, width=3)
     elif label == "Rest Eyes":
-        canvas.create_arc(cx - s * 0.85, cy - s * 0.35, cx + s * 0.85, cy + s * 0.55, start=180, extent=180, style=tk.ARC, outline=color, width=4)
+        canvas.create_arc(cx - s * 0.82, cy - s * 0.35, cx + s * 0.82, cy + s * 0.55, start=180, extent=180, style=tk.ARC, outline=color, width=3)
     elif label == "ASK":
         canvas.create_polygon(cx - s * 0.8, cy - s * 0.65, cx + s * 0.8, cy - s * 0.65, cx + s * 0.8, cy + s * 0.35, cx - s * 0.1, cy + s * 0.35, cx - s * 0.5, cy + s * 0.75, cx - s * 0.45, cy + s * 0.35, cx - s * 0.8, cy + s * 0.35, outline=color, fill="", width=2)
     elif label == "DRIVE":
-        canvas.create_oval(cx - s * 0.75, cy - s * 0.75, cx + s * 0.75, cy + s * 0.75, outline=color, width=2)
-        canvas.create_line(cx - s * 0.7, cy, cx + s * 0.7, cy, fill=color, width=2)
-        canvas.create_line(cx, cy, cx, cy + s * 0.7, fill=color, width=2)
+        canvas.create_rectangle(cx - s * 0.85, cy - s * 0.55, cx + s * 0.85, cy + s * 0.55, outline=color, width=2)
+        canvas.create_line(cx - s * 0.55, cy, cx - s * 0.15, cy, fill=color, width=2)
+        canvas.create_line(cx - s * 0.35, cy - s * 0.2, cx - s * 0.35, cy + s * 0.2, fill=color, width=2)
+        canvas.create_oval(cx + s * 0.22, cy - s * 0.14, cx + s * 0.38, cy + s * 0.02, fill=color, outline="")
+        canvas.create_oval(cx + s * 0.42, cy + s * 0.04, cx + s * 0.58, cy + s * 0.20, fill=color, outline="")
     elif label == "CARE":
         canvas.create_polygon(cx, cy + s * 0.7, cx - s * 0.75, cy - s * 0.1, cx - s * 0.4, cy - s * 0.65, cx, cy - s * 0.25, cx + s * 0.4, cy - s * 0.65, cx + s * 0.75, cy - s * 0.1, outline=color, fill="", width=2)
     elif label == "SETTINGS":
         canvas.create_oval(cx - s * 0.65, cy - s * 0.65, cx + s * 0.65, cy + s * 0.65, outline=color, width=2)
         canvas.create_oval(cx - s * 0.25, cy - s * 0.25, cx + s * 0.25, cy + s * 0.25, fill=color, outline="")
     else:
-        canvas.create_oval(cx - s * 0.65, cy - s * 0.65, cx + s * 0.65, cy + s * 0.65, outline=color, width=3)
-        canvas.create_oval(cx - s * 0.2, cy - s * 0.2, cx + s * 0.2, cy + s * 0.2, fill=color, outline="")
+        # Eye icon for brand badge
+        canvas.create_arc(cx - s * 0.85, cy - s * 0.55, cx + s * 0.85, cy + s * 0.55, start=0, extent=180, style=tk.ARC, outline=color, width=2)
+        canvas.create_arc(cx - s * 0.85, cy - s * 0.55, cx + s * 0.85, cy + s * 0.55, start=180, extent=180, style=tk.ARC, outline=color, width=2)
+        canvas.create_oval(cx - s * 0.28, cy - s * 0.28, cx + s * 0.28, cy + s * 0.28, outline=color, width=2)
 
 
 class ArgusDesktopApp:
@@ -268,58 +322,68 @@ class ArgusDesktopApp:
         pal = self._palette()
         self.root.configure(bg=pal["bg"])
 
-        self.header = tk.Frame(self.root, bg=pal["surface"], height=84, padx=20, pady=10)
+        # Top header: brand badge + ARGUS REACH left, compact Tracking status right
+        self.header = tk.Frame(self.root, bg=pal["bg"], padx=26, pady=12)
         self.header.pack(fill="x", side="top")
 
-        brand_box = tk.Frame(self.header, bg=pal["surface"])
-        brand_box.pack(side="left", padx=(0, 18))
-        if self._logo_photo is not None:
-            tk.Label(brand_box, image=self._logo_photo, bg=pal["surface"]).pack(anchor="w")
-        else:
-            tk.Label(brand_box, text="ARGUS REACH", font=self.font_title, bg=pal["surface"], fg=pal["accent_bright"]).pack(anchor="w")
-        tk.Label(brand_box, text="Assistive Communication", font=self.font_small, bg=pal["surface"], fg=pal["muted"]).pack(anchor="w")
+        top_row = tk.Frame(self.header, bg=pal["bg"])
+        top_row.pack(fill="x", side="top")
 
-        nav_holder = tk.Frame(self.header, bg=pal["surface"])
-        nav_holder.pack(side="left", padx=8)
+        brand_wrap = tk.Frame(top_row, bg=pal["bg"])
+        brand_wrap.pack(side="left")
+        badge = tk.Canvas(brand_wrap, width=48, height=48, bg=pal["bg"], highlightthickness=0)
+        badge.pack(side="left", padx=(0, 12))
+        _draw_rounded_rect(badge, 2, 2, 46, 46, radius=14, fill=pal["nav_active"], outline="#1F6A84", width=1)
+        _draw_vector_icon(badge, "EYE_BADGE", 24, 24, 13, pal["accent_bright"])
+
+        brand_txt = tk.Frame(brand_wrap, bg=pal["bg"])
+        brand_txt.pack(side="left")
+        tk.Label(brand_txt, text="ARGUS REACH", font=(self.ui_font_family, 18, "bold"), bg=pal["bg"], fg=pal["text"]).pack(anchor="w")
+        tk.Label(brand_txt, text="Assistive communication", font=self.font_small, bg=pal["bg"], fg=pal["muted"]).pack(anchor="w")
+
+        self.status_canvas = tk.Canvas(top_row, width=210, height=28, bg=pal["bg"], highlightthickness=0)
+        self.status_canvas.pack(side="right", pady=8)
+
+        # Equal-width 4-card navigation bar spanning full content width
+        nav_holder = tk.Frame(self.header, bg=pal["bg"])
+        nav_holder.pack(fill="x", side="top", pady=(12, 10))
         self.nav_canvases = {}
-        for sec in SECTIONS:
-            nc = tk.Canvas(nav_holder, width=106, height=58, bg=pal["surface"], highlightthickness=0, cursor="hand2")
-            nc.pack(side="left", padx=6)
+        for col_i, sec in enumerate(SECTIONS):
+            nav_holder.columnconfigure(col_i, weight=1, uniform="nav")
+            nc = tk.Canvas(nav_holder, height=74, bg=pal["bg"], highlightthickness=0, cursor="hand2")
+            nc.grid(row=0, column=col_i, sticky="ew", padx=(0 if col_i == 0 else 6, 0 if col_i == 3 else 6))
+            nc.bind("<Configure>", lambda _e: self._draw_nav_cards())
             nc.bind("<Button-1>", lambda _e, s=sec: self.select_section(s))
             self.nav_canvases[sec] = nc
 
-        self.status_pill = tk.Label(
-            self.header,
-            text="CAMERA WAITING",
-            font=self.font_small,
-            bg=pal["nav"],
-            fg=pal["accent_bright"],
-            padx=12,
-            pady=8,
-        )
-        self.status_pill.pack(side="right", padx=6)
+        # Thin separator below navigation
+        tk.Frame(self.header, bg=pal["card_border"], height=1).pack(fill="x", side="top")
 
         self.estop_banner = tk.Label(self.root, text="", font=self.font_sub, bg=pal["danger"], fg="#FFFFFF", pady=6)
 
-        self.body = tk.Frame(self.root, bg=pal["bg"], padx=28, pady=16)
+        self.body = tk.Frame(self.root, bg=pal["bg"], padx=26, pady=8)
         self.body.pack(fill="both", expand=True)
 
-        self.footer = tk.Frame(self.root, bg=pal["surface"], height=36, padx=20, pady=6)
+        self.footer = tk.Frame(self.root, bg=pal["bg"], height=32, padx=26, pady=8)
         self.footer.pack(fill="x", side="bottom")
-        self.footer_lbl = tk.Label(self.footer, text="", font=self.font_small, bg=pal["surface"], fg=pal["muted"])
+        self.footer_lbl = tk.Label(self.footer, text="", font=self.font_small, bg=pal["bg"], fg=pal["muted"])
         self.footer_lbl.pack(side="left")
+        self.footer_right_lbl = tk.Label(self.footer, text="", font=self.font_small, bg=pal["bg"], fg=pal["muted"])
+        self.footer_right_lbl.pack(side="right")
 
     def _draw_nav_cards(self) -> None:
         pal = self._palette()
         for sec, nc in self.nav_canvases.items():
-            nc.configure(bg=pal["surface"])
+            nc.configure(bg=pal["bg"])
             nc.delete("all")
+            w = max(120, nc.winfo_width())
+            h = max(68, nc.winfo_height())
             active = sec == self.app.active_section
             fill_c = pal["nav_active"] if active else pal["nav"]
-            out_c = pal["accent_bright"] if active else pal["card_border"]
-            _draw_rounded_rect(nc, 2, 2, 104, 56, radius=16, fill=fill_c, outline=out_c, width=2 if active else 1)
-            _draw_vector_icon(nc, sec, 53, 21, 10, pal["accent_bright"] if active else pal["text"])
-            nc.create_text(53, 43, text=sec.title(), fill=pal["text"], font=(self.ui_font_family, 10, "bold" if active else "normal"))
+            out_c = "#2A829D" if active else pal["card_border"]
+            _draw_rounded_rect(nc, 2, 2, w - 2, h - 2, radius=16, fill=fill_c, outline=out_c, width=2 if active else 1)
+            _draw_vector_icon(nc, sec, w * 0.5, h * 0.36, 11, pal["text"] if active else pal["muted"])
+            nc.create_text(w * 0.5, h * 0.72, text=sec.title(), fill=pal["text"] if active else pal["muted"], font=(self.ui_font_family, 12, "bold" if active else "normal"))
 
     def _bind_keys(self) -> None:
         for idx, sec in enumerate(SECTIONS, 1):
@@ -399,16 +463,32 @@ class ArgusDesktopApp:
         self.app.refresh_telemetry(fps=self.app.telemetry.fps, gaze_latency_ms=self._latest_gaze_state.gaze_latency_ms)
         gs = self._latest_gaze_state
         pal = self._palette()
-        mode_tag = "DEMO MODE" if self.app.demo_mode else "MOTORS DISABLED"
-        self.status_pill.configure(
-            text=f"{self._camera_status_text}  •  {gs.tracking_state}",
-            fg=pal["danger"] if self._has_critical_error() else pal["accent_bright"],
-        )
+
+        # Compact tracking indicator top-right (green dot + clean label)
+        self.status_canvas.delete("all")
+        if self._has_critical_error():
+            dot_c, st_txt, txt_c = "#EF4444", self._camera_status_text[:28], "#FCA5A5"
+        elif gs.tracking_state == "ACTIVE":
+            dot_c, st_txt, txt_c = "#22C55E", "Tracking active", "#22C55E"
+        elif gs.tracking_state == "CALIBRATING":
+            dot_c, st_txt, txt_c = "#22D3EE", "Calibrating", "#22D3EE"
+        elif gs.tracking_state == "PAUSED":
+            dot_c, st_txt, txt_c = "#F59E0B", "Eyes resting", "#FCD34D"
+        else:
+            dot_c, st_txt, txt_c = "#94A3B8", "Tracking standby", pal["muted"]
+        self.status_canvas.create_oval(16, 9, 26, 19, fill=dot_c, outline="")
+        self.status_canvas.create_text(34, 14, text=st_txt, fill=txt_c, font=(self.ui_font_family, 11, "bold"), anchor="w")
+
+        mode_tag = "Demo mode" if self.app.demo_mode else "Motors disabled"
         if self.app.active_section == "ASK":
-            cal_txt = self.gaze_controller.cal_state.last_summary if self.gaze_controller else ("QUALIFIED" if self.app.settings.gaze_qualified else "SIMULATION ONLY")
-            self.footer_lbl.configure(
-                text=f"{mode_tag}  •  Calibration: {cal_txt}  •  Tracking: {gs.tracking_state}"
-            )
+            per_page = self._cards_per_page()
+            total_pages = len(ASK_SIX_PAGES) if per_page >= 4 else len(ASK_HORIZONTAL_ITEMS)
+            cat_name = "Essentials" if self.ask_page < 3 else ("Responses" if self.ask_page == 3 else "Activities")
+            if per_page < 4:
+                cat_name = "Horizontal"
+            self.footer_lbl.configure(text=f"{cat_name} · Page {self.ask_page + 1} of {total_pages}")
+            qual_note = "4-Card Preview" if (self.mouse_preview_four_card and not self.app.settings.gaze_qualified) else mode_tag
+            self.footer_right_lbl.configure(text=qual_note)
         else:
             cal_txt = self.gaze_controller.cal_state.last_summary if self.gaze_controller else ("QUALIFIED" if self.app.settings.gaze_qualified else "SIMULATION ONLY")
             self.footer_lbl.configure(
@@ -419,6 +499,8 @@ class ArgusDesktopApp:
                     f"FPS: {self.app.telemetry.fps:.1f}  |  RAM: {self.app.telemetry.ram_mb:.1f} MB"
                 )
             )
+            self.footer_right_lbl.configure(text=mode_tag)
+
         if self.app.estop_latched:
             self.estop_banner.configure(text="EMERGENCY STOP LATCHED — Press [R] or Reset E-STOP in DRIVE", bg=pal["danger"])
             self.estop_banner.pack(fill="x", before=self.body)
@@ -451,37 +533,25 @@ class ArgusDesktopApp:
     def _render_ask_canvas_host(self) -> None:
         pal = self._palette()
         top_bar = tk.Frame(self.body, bg=pal["bg"])
-        top_bar.pack(fill="x", pady=(0, 10))
+        top_bar.pack(fill="x", pady=(4, 12))
 
         title_col = tk.Frame(top_bar, bg=pal["bg"])
         title_col.pack(side="left")
-        tk.Label(title_col, text="What do you need?", font=self.font_title, bg=pal["bg"], fg=pal["text"]).pack(anchor="w")
-        tk.Label(title_col, text="Look at an option to select it", font=self.font_small, bg=pal["bg"], fg=pal["muted"]).pack(anchor="w")
+        tk.Label(title_col, text="What do you need?", font=(self.ui_font_family, 20, "bold"), bg=pal["bg"], fg=pal["text"]).pack(anchor="w")
+        tk.Label(title_col, text="Look at an option to select it.", font=self.font_small, bg=pal["bg"], fg=pal["muted"]).pack(anchor="w")
 
-        tk.Button(
-            top_bar,
-            text="Rest Eyes" if not self.rest_eyes_paused else "Resume Eyes",
-            font=self.font_small,
-            bg=pal["warn"] if self.rest_eyes_paused else pal["nav"],
-            fg=pal["text"],
-            relief="flat",
-            padx=14,
-            pady=8,
-            cursor="hand2",
-            command=self._toggle_rest_eyes,
-        ).pack(side="right", padx=6)
-        tk.Button(
-            top_bar,
-            text="Calibrate",
-            font=self.font_small,
-            bg=pal["nav_active"],
-            fg=pal["text"],
-            relief="flat",
-            padx=16,
-            pady=8,
-            cursor="hand2",
-            command=lambda: self.start_calibration("full_16"),
-        ).pack(side="right", padx=6)
+        rest_c = tk.Canvas(top_bar, width=108, height=42, bg=pal["bg"], highlightthickness=0, cursor="hand2")
+        rest_c.pack(side="right", padx=(8, 0), pady=4)
+        _draw_rounded_rect(rest_c, 2, 2, 106, 40, radius=12, fill=pal["warn"] if self.rest_eyes_paused else pal["nav"], outline=pal["card_border"], width=1)
+        rest_c.create_text(54, 21, text="Resume" if self.rest_eyes_paused else "Rest Eyes", fill=pal["text"], font=(self.ui_font_family, 11, "bold"))
+        rest_c.bind("<Button-1>", lambda _e: self._toggle_rest_eyes())
+
+        cal_c = tk.Canvas(top_bar, width=126, height=42, bg=pal["bg"], highlightthickness=0, cursor="hand2")
+        cal_c.pack(side="right", padx=(0, 4), pady=4)
+        _draw_rounded_rect(cal_c, 2, 2, 124, 40, radius=12, fill=pal["nav_active"], outline="#25677E", width=1)
+        _draw_vector_icon(cal_c, "EYE_BADGE", 26, 21, 9, pal["accent_bright"])
+        cal_c.create_text(74, 21, text="Calibrate", fill=pal["text"], font=(self.ui_font_family, 11, "bold"))
+        cal_c.bind("<Button-1>", lambda _e: self.start_calibration("full_16"))
 
         self._ask_canvas = tk.Canvas(self.body, bg=pal["bg"], highlightthickness=0)
         self._ask_canvas.pack(fill="both", expand=True)
@@ -567,48 +637,40 @@ class ArgusDesktopApp:
             if per_page >= 4:
                 self.ask_page = self.ask_page % len(ASK_SIX_PAGES)
                 labels = ASK_SIX_PAGES[self.ask_page]
-                total_pages = len(ASK_SIX_PAGES)
                 coords = (
-                    (0.03, 0.04, 0.48, 0.45),
-                    (0.52, 0.04, 0.97, 0.45),
-                    (0.03, 0.49, 0.48, 0.90),
-                    (0.52, 0.49, 0.97, 0.90),
+                    (0.01, 0.02, 0.49, 0.47),
+                    (0.51, 0.02, 0.99, 0.47),
+                    (0.01, 0.51, 0.49, 0.96),
+                    (0.51, 0.51, 0.99, 0.96),
                 )
             else:
                 self.ask_page = self.ask_page % len(ASK_HORIZONTAL_ITEMS)
                 labels = (ASK_HORIZONTAL_ITEMS[self.ask_page], "Next")
-                total_pages = len(ASK_HORIZONTAL_ITEMS)
                 coords = (
-                    (0.03, 0.08, 0.48, 0.88),
-                    (0.52, 0.08, 0.97, 0.88),
+                    (0.01, 0.10, 0.49, 0.88),
+                    (0.51, 0.10, 0.99, 0.88),
                 )
 
             for lbl, (nx1, ny1, nx2, ny2) in zip(labels, coords):
                 x1, y1, x2, y2 = nx1 * w, ny1 * h, nx2 * w, ny2 * h
                 is_foc = gs.active_target == lbl
-                is_next = lbl == "Next"
-                fill_col = pal.get("card_active", pal["accent"]) if is_foc else (pal["next_card"] if is_next else pal["card"])
+                fill_col = pal.get("card_active", pal["accent"]) if is_foc else pal["card"]
                 outline_col = pal["accent_bright"] if is_foc else pal["card_border"]
-                _draw_rounded_rect(c, x1, y1, x2, y2, radius=26, fill=fill_col, outline=outline_col, width=4 if is_foc else 2)
-                _draw_vector_icon(c, lbl, 0.5 * (x1 + x2), y1 + (y2 - y1) * 0.34, 28, pal["accent_bright"] if is_foc else pal["text"])
-                c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.61, text=lbl, fill=pal["text"], font=(self.ui_font_family, 24, "bold"))
+                _draw_rounded_rect(c, x1, y1, x2, y2, radius=20, fill=fill_col, outline=outline_col, width=2 if is_foc else 1)
+                _draw_vector_icon(c, lbl, 0.5 * (x1 + x2), y1 + (y2 - y1) * 0.30, 22, pal["accent_bright"] if is_foc else pal["muted"])
+                c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.57, text=lbl, fill=pal["text"], font=(self.ui_font_family, 22, "bold"))
                 if self.app.settings.language != "en":
                     hi = HINDI_ONLY_MAP.get(lbl, lbl)
-                    c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.77, text=hi, fill=pal["hindi"], font=(self.ui_font_family, 15))
-                if is_foc and gs.dwell_progress > 0.0:
-                    c.create_rectangle(x1 + 26, y2 - 20, x1 + 26 + (x2 - x1 - 52) * gs.dwell_progress, y2 - 11, fill=pal["accent_bright"], outline="")
+                    c.create_text(0.5 * (x1 + x2), y1 + (y2 - y1) * 0.74, text=hi, fill=pal["hindi"], font=(self.ui_font_family, 13))
+                if is_foc:
+                    bar_x1, bar_x2 = x1 + 36, x2 - 36
+                    bar_y1, bar_y2 = y2 - 22, y2 - 15
+                    _draw_rounded_rect(c, bar_x1, bar_y1, bar_x2, bar_y2, radius=4, fill="#1E3A4C", outline="", width=0)
+                    if gs.dwell_progress > 0.0:
+                        prog_x2 = max(bar_x1 + 8, bar_x1 + (bar_x2 - bar_x1) * min(1.0, gs.dwell_progress))
+                        _draw_rounded_rect(c, bar_x1, bar_y1, prog_x2, bar_y2, radius=4, fill=pal["accent_bright"], outline="", width=0)
                 self._card_bounds_norm.append(StickyTargetRect(lbl, nx1, ny1, nx2, ny2))
-
-            if self.mouse_preview_four_card and not self.app.settings.gaze_qualified:
-                mode_str = "MOUSE UI PREVIEW (4-CARD)"
-            elif per_page >= 4:
-                mode_str = "4-CARD QUALIFIED"
-            elif self.app.settings.gaze_qualified:
-                mode_str = "HORIZONTAL QUALIFIED"
-            else:
-                mode_str = "SIMULATION ONLY"
-            demo_tag = "DEMO MODE" if self.app.demo_mode else "ISOLATED"
-            c.create_text(w * 0.5, h * 0.955, text=f"Page {self.ask_page + 1} / {total_pages}   •   {mode_str}   •   {demo_tag}", fill=pal["muted"], font=(self.ui_font_family, 12))
+            self._refresh_footer()
 
         # 5. Live bounded gaze cursor overlay (visual_xy when active)
         vis_xy = gs.visual_xy or gs.filtered_xy

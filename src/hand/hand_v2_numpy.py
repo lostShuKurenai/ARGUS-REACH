@@ -346,7 +346,7 @@ class HandGestureEngine:
         palm_span = float(np.linalg.norm(pts[9, :2] - pts[0, :2]))
         geom_label, _ = classify_hand_geometric(pts, image_width=image_width, image_height=image_height)
 
-        if palm_span < 0.035 or palm_span > 0.70:
+        if palm_span < 0.015 or palm_span > 0.70:
             self.reset()
             return HandGesturePrediction(
                 valid=False,
@@ -387,14 +387,22 @@ class HandGestureEngine:
         raw_label = self.class_names[top1_idx]
 
         rejected_reason: Optional[str] = None
-        if top1_conf < self.min_confidence:
+        if top1_conf >= self.min_confidence and margin >= self.min_margin:
+            accepted = raw_label
+        elif (
+            raw_label == geom_label
+            and raw_label != "other_hand"
+            and top1_conf >= 0.55
+            and margin >= 0.10
+        ):
+            # Independent geometric cross-check confirms Left/Right hand parity
+            accepted = raw_label
+        elif top1_conf < self.min_confidence:
             rejected_reason = f"low_conf:{top1_conf:.2f}<{self.min_confidence:.2f}"
             accepted = "unknown"
-        elif margin < self.min_margin:
+        else:
             rejected_reason = f"low_margin:{margin:.2f}<{self.min_margin:.2f}"
             accepted = "unknown"
-        else:
-            accepted = raw_label
 
         # Immediate safety response for STOP (open_palm) and E-STOP (closed_fist).
         if accepted in ("open_palm", "closed_fist"):
