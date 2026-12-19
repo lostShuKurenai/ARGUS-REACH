@@ -251,7 +251,7 @@ class ArgusUnifiedApp:
         elif ui.pending_confirm_label is not None:
             rem = max(0.0, self.settings.confirmation_timeout_s - max(0.0, ts - getattr(ui, "_pending_started_s", ts)))
             conf_rem = round(rem, 3)
-            if ui.gaze_release_target() is not None:
+            if ui.gaze_release_target is not None:
                 state = "RELEASE"
             elif ui.hovered_label in ("Confirm", "Cancel"):
                 state = "CONFIRM/CANCEL"

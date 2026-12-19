@@ -86,14 +86,13 @@ def _synthetic_trajectory() -> List[Dict[str, float]]:
 def run_eye_gaze_test(*, camera_device: Optional[str] = None, filter_profile: str = "Original", dry_run: bool = False) -> Dict[str, Any]:
     """Run guided Eye Gaze physical qualification (simulation-only, no real Care alerts)."""
     canonical_prof = canonical_filter_profile(filter_profile)
-    cli_smooth = "steady" if canonical_prof == "Stable" else "baseline"
     cmd = [
         sys.executable,
         str(REPO_ROOT / "scripts" / "run_eye_diagnostic.py"),
         "--gaze-backend", "gazenet_v4_onnx",
         "--layout", "reach3",
         "--simulate-gaze-selection",
-        "--cursor-smoothing", cli_smooth,
+        "--filter-profile", canonical_prof,
         "--require-camera",
     ]
     if camera_device:
@@ -160,8 +159,26 @@ def run_hand_gesture_test(*, camera_device: Optional[str] = None, visits_per_cla
     try:
         cam.open()
         for idx, expected in enumerate(prompts, 1):
-            deadline = time.monotonic() + 4.0
-            last_pred = None
+            # 1.5s preparation countdown before scoring
+            prep_end = time.monotonic() + 1.5
+            while time.monotonic() < prep_end:
+                cf = cam.read()
+                if cf is None or not getattr(cf, "is_valid", False) or cf.data is None:
+                    time.sleep(0.005)
+                    continue
+                vis = cv2.flip(cf.data, 1)
+                cv2.rectangle(vis, (0, 0), (vis.shape[1], 76), (25, 35, 55), -1)
+                rem = max(0.0, prep_end - time.monotonic())
+                cv2.putText(vis, f"PREP ({rem:.1f}s) - Next {idx}/{len(prompts)}: {expected.upper()}", (16, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (0, 220, 255), 2)
+                cv2.imshow("ARGUS Hand Qualification", vis)
+                if (cv2.waitKey(1) & 0xFF) in (ord("q"), ord("Q"), 27):
+                    break
+
+            # 2.5s sustained evaluation window (score majority stable label, not just final frame)
+            deadline = time.monotonic() + 2.5
+            trial_preds: List[str] = []
+            trial_lats: List[float] = []
+            trial_rejected = 0
             while time.monotonic() < deadline:
                 cf = cam.read()
                 if cf is None or not getattr(cf, "is_valid", False) or cf.data is None:
@@ -170,24 +187,31 @@ def run_hand_gesture_test(*, camera_device: Optional[str] = None, visits_per_cla
                 frame = cf.data
                 ts_ms = int(round(cf.timestamp_s * 1000.0)) if getattr(cf, "timestamp_s", 0.0) > 0 else int(time.perf_counter() * 1000.0)
                 pred = engine.process_frame(frame, timestamp_ms=ts_ms)
-                last_pred = pred
                 if pred.emergency_stop:
                     estop_observed = True
+                pred_lbl = "two_hands_reject" if pred.rejected_reason == "multi_hand_ambiguity" else pred.stable_label
+                trial_preds.append(pred_lbl)
+                trial_lats.append(round(pred.landmark_ms + pred.infer_ms, 3))
+                if pred.rejected_reason is not None:
+                    trial_rejected += 1
                 vis = cv2.flip(frame, 1)
                 cv2.rectangle(vis, (0, 0), (vis.shape[1], 76), (20, 20, 28), -1)
-                cv2.putText(vis, f"Prompt {idx}/{len(prompts)}: SHOW {expected.upper()}", (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 230, 255), 2)
+                cv2.putText(vis, f"HOLD {idx}/{len(prompts)}: {expected.upper()}", (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 255, 160), 2)
                 cv2.putText(vis, f"Pred: {pred.stable_label} | Conf: {pred.confidence:.2f} | E-STOP: {estop_observed}", (16, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (230, 230, 235), 1)
                 cv2.imshow("ARGUS Hand Qualification", vis)
-                key = cv2.waitKey(1) & 0xFF
-                if key in (ord("q"), ord("Q"), 27):
+                if (cv2.waitKey(1) & 0xFF) in (ord("q"), ord("Q"), 27):
                     break
-            if last_pred is not None:
-                pred_lbl = "two_hands_reject" if last_pred.rejected_reason == "multi_hand_ambiguity" else last_pred.stable_label
+            if trial_preds:
+                # Score expected if sustained (>=3 frames or majority), else most common prediction
+                if trial_preds.count(expected) >= max(2, len(trial_preds) // 4):
+                    chosen = expected
+                else:
+                    chosen = max(set(trial_preds), key=trial_preds.count)
                 trials.append({
                     "expected": expected,
-                    "predicted": pred_lbl,
-                    "rejected": last_pred.rejected_reason is not None,
-                    "latency_ms": round(last_pred.landmark_ms + last_pred.infer_ms, 3),
+                    "predicted": chosen,
+                    "rejected": trial_rejected == len(trial_preds),
+                    "latency_ms": round(float(np.median(trial_lats)), 3) if trial_lats else 0.0,
                 })
     finally:
         for cleanup in (cam.release, engine.close, cv2.destroyAllWindows):

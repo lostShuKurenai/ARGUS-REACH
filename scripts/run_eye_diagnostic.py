@@ -53,6 +53,7 @@ from src.gaze import (
     is_current_canthal_calibration,
 )
 from src.gaze.calibration_registry import CalibrationRegistry, capture_signature
+from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig, canonical_filter_profile
 from src.gaze.v4_release import V4_BACKENDS, V4_PREPROCESSING
 from src.gaze.personalized_dataset import check_sample_quality
 from src.gaze.screen_calibration import (
@@ -358,6 +359,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--simulate-gaze-selection", action="store_true", help="Rehearse two-stage confirmation without any Care dispatch")
     p.add_argument("--cursor-smoothing", choices=("baseline", "steady"), default="baseline",
                    help="Use the historical cursor filter or try stronger smoothing")
+    p.add_argument("--filter-profile", choices=("Original", "Balanced", "Stable", "Responsive", "baseline", "steady"),
+                   default=None, help="Adaptive One Euro filter profile (overrides --cursor-smoothing)")
     p.add_argument("--fullscreen", action="store_true", help="Open Eye Lab fullscreen")
     p.add_argument("--theme", choices=("dark", "light", "high_contrast"), default="dark", help="Assist UI theme in Focus4/Horizontal2")
     p.add_argument("--pip", action="store_true", help="Show small webcam PiP in Focus4/Horizontal2 (off by default)")
@@ -510,8 +513,11 @@ def run_eye_diagnostic(
     _sync_ui_gate()
 
     blink_det = TimestampBlinkDetector()
+    active_prof = canonical_filter_profile(args.filter_profile or ("Stable" if getattr(args, "cursor_smoothing", "baseline") == "steady" else "Original"))
+    gaze_boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=active_prof)) if active_prof != "Original" else None
     smoother = (GazeCursorSmoother(min_cutoff=0.65, beta=3.0)
-                if getattr(args, "cursor_smoothing", "baseline") == "steady" else GazeCursorSmoother())
+                if (gaze_boundary is None and getattr(args, "cursor_smoothing", "baseline") == "steady") else GazeCursorSmoother())
+    print(f"[EYE LAB] active_filter={active_prof} boundary_active={gaze_boundary is not None}")
     fix_det = FixationDetector()
     cam_assist = CameraQualityAssistant()
     last_cam_q_txt = ""
@@ -850,13 +856,22 @@ def run_eye_diagnostic(
                             mapped_xy = (0.5 + float(yp[0]) / 0.16, 0.5 - float(yp[1]) / 0.14)
                             if all(math.isfinite(axis) for axis in mapped_xy):
                                 raw_xy = tuple(max(0.0, min(1.0, axis)) for axis in mapped_xy)
-                    cursor_xy, track_state = smoother.update(
-                        raw_xy,
-                        face_detected=bool(f_res.face_detected),
-                        eyes_open=(eye_m.state == EyeState.OPEN),
-                        now_s=now_s,
-                        confidence=track_conf,
-                    )
+                    if gaze_boundary is not None:
+                        if bool(f_res.face_detected) and eye_m.state == EyeState.OPEN and raw_xy is not None:
+                            bx, by = gaze_boundary.apply_boundary(raw_xy[0], raw_xy[1], confidence=track_conf, timestamp_s=now_s)
+                            cursor_xy = (bx, by) if (bx is not None and by is not None) else None
+                            track_state = "ACTIVE" if cursor_xy is not None else "TRACKING_LOST"
+                        else:
+                            gaze_boundary.reset()
+                            cursor_xy, track_state = None, ("BLINK_HOLD" if eye_m.state != EyeState.OPEN else "TRACKING_LOST")
+                    else:
+                        cursor_xy, track_state = smoother.update(
+                            raw_xy,
+                            face_detected=bool(f_res.face_detected),
+                            eyes_open=(eye_m.state == EyeState.OPEN),
+                            now_s=now_s,
+                            confidence=track_conf,
+                        )
                     fix_s = fix_det.update(cursor_xy, tracking_state=track_state, now_s=now_s)
                     if cursor_xy is not None:
                         cursor_hist.append(cursor_xy)

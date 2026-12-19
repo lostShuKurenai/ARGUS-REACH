@@ -22,6 +22,7 @@ from src.hand.hand_v2_numpy import HandGestureEngine
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
 from src.runtime.sticky_focus import StickyTargetRect
 from src.runtime.unified_app import ASK_CARD_CATALOG, SECTIONS, ArgusUnifiedApp
+from src.ui.desktop_app import ArgusDesktopApp
 
 
 def _draw_unified_frame(
@@ -103,6 +104,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--smoke", action="store_true", help="Run one-shot startup/shutdown smoke check")
     parser.add_argument("--enable-lan", action="store_true", help="Bind Care server on LAN with auth token")
     parser.add_argument("--filter-profile", default="Original", choices=("Original", "Balanced", "Stable", "Responsive", "baseline", "steady"))
+    parser.add_argument("--ui", default="desktop", choices=("desktop", "opencv"), help="GUI frontend (default: desktop)")
+    parser.add_argument("--fullscreen", action="store_true", help="Launch desktop UI fullscreen")
     args = parser.parse_args(argv)
 
     boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=args.filter_profile))
@@ -133,6 +136,42 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         if cam is not None:
             cam.open()
+
+        if args.ui == "desktop" and not args.headless:
+            def _desktop_step() -> Optional[np.ndarray]:
+                nonlocal face_lm, gaze_eng, hand_eng
+                if cam is None:
+                    return None
+                t_cap0 = time.perf_counter()
+                cf = cam.read()
+                app.latency_profiler.record("camera_capture_ms", (time.perf_counter() - t_cap0) * 1000.0)
+                if cf is None or not cf.is_valid or cf.data is None:
+                    return None
+                frame_bgr = cf.data
+                app.latency_profiler.record("frame_age_ms", max(0.0, (time.monotonic() - cf.timestamp_s) * 1000.0))
+                if app.active_section == "DRIVE":
+                    if hand_eng is None:
+                        hand_eng = HandGestureEngine()
+                        app.hand_engine = hand_eng
+                    pred = hand_eng.process_frame(frame_bgr, timestamp_ms=int(round(cf.timestamp_s * 1000.0)))
+                    app.step_drive_hand(pred)
+                elif app.active_section == "ASK":
+                    if face_lm is None:
+                        face_lm = MediaPipeFaceLandmarker(FaceLandmarkerConfig())
+                        face_lm.initialize()
+                    if gaze_eng is None:
+                        gaze_eng = GazeInferenceEngine(GazeInferenceConfig(backend="gazenet_v4_onnx"))
+                        gaze_eng.initialize()
+                    lm_res = face_lm.process_frame(cf)
+                    app.latency_profiler.record("face_landmark_ms", lm_res.inference_latency_ms)
+                    g_res = gaze_eng.predict(frame_bgr, lm_res, timestamp_s=cf.timestamp_s, raw_face_landmarks=face_lm.last_raw_landmarks)
+                    app.latency_profiler.record("v4_onnx_ms", g_res.inference_latency_ms)
+                app.refresh_telemetry(fps=cam.measured_fps, gaze_latency_ms=0.0)
+                return frame_bgr
+
+            desktop = ArgusDesktopApp(app, fullscreen=args.fullscreen, camera_step_fn=_desktop_step if cam is not None else None)
+            desktop.run()
+            return 0
 
         win = "ARGUS Reach Unified"
         while True:
