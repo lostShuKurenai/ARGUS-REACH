@@ -85,6 +85,8 @@ CARD_ICONS: Dict[str, str] = {
     "Previous": "⬅️",
     "Repeat": "🔁",
     "Cancel": "✖️",
+    "Rest Eyes": "😌",
+    "Caregiver": "📞",
 }
 
 HINDI_ONLY_MAP: Dict[str, str] = {
@@ -108,7 +110,22 @@ HINDI_ONLY_MAP: Dict[str, str] = {
     "Previous": "पिछला",
     "Repeat": "दोहराएं",
     "Cancel": "रद्द करें",
+    "Rest Eyes": "आंखें आराम",
+    "Caregiver": "देखभालकर्ता",
 }
+
+ASK_SIX_PAGES: Tuple[Tuple[str, str, str, str], ...] = (
+    ("Water", "Food", "Medicine", "Next"),
+    ("Washroom", "Rest", "Pain", "Next"),
+    ("Family", "Help", "Caregiver", "Next"),
+    ("Yes", "No", "Repeat", "Next"),
+    ("Garden", "Outside", "Sleep", "Next"),
+    ("Music", "Television", "Rest Eyes", "Next"),
+)
+
+ASK_HORIZONTAL_ITEMS: Tuple[str, ...] = tuple(
+    item for page in ASK_SIX_PAGES for item in page[:3]
+)
 
 
 class ArgusDesktopApp:
@@ -144,6 +161,8 @@ class ArgusDesktopApp:
 
         self.ask_category: str = "Essentials"
         self.ask_page: int = 0
+        self._last_nav_advance_s: float = 0.0
+        self._last_sim_state: Optional[Tuple[str, bool]] = None
         self.rest_eyes_paused: bool = False
         self.confirmation_target: Optional[str] = None
         self.confirmation_started_s: float = 0.0
@@ -334,32 +353,39 @@ class ArgusDesktopApp:
 
         if self.rest_eyes_paused:
             tk.Label(self.body, text="EYES RESTING — GAZE SELECTION PAUSED", font=self.font_title, bg=pal["warn"], fg="#FFFFFF", pady=16).pack(fill="x", pady=10)
+            tk.Button(self.body, text="RESUME EYES", font=self.font_card, bg=pal["accent"], fg="#FFFFFF", padx=28, pady=16, relief="flat", command=self._toggle_rest_eyes).pack(pady=24)
             return
 
-        items = list(ASK_CARD_CATALOG[self.ask_category])
         per_page = self._cards_per_page()
-        max_page = max(0, (len(items) - 1) // per_page)
-        self.ask_page = max(0, min(self.ask_page, max_page))
-        page_items = items[self.ask_page * per_page : (self.ask_page + 1) * per_page]
+        if per_page >= 4:
+            max_page = len(ASK_SIX_PAGES) - 1
+            self.ask_page = self.ask_page % len(ASK_SIX_PAGES)
+            page_labels = ASK_SIX_PAGES[self.ask_page]
+            cols, rows = 2, 2
+        else:
+            max_page = len(ASK_HORIZONTAL_ITEMS) - 1
+            self.ask_page = self.ask_page % len(ASK_HORIZONTAL_ITEMS)
+            page_labels = (ASK_HORIZONTAL_ITEMS[self.ask_page], "Next")
+            cols, rows = 2, 1
 
         grid = tk.Frame(self.body, bg=pal["bg"])
         grid.pack(fill="both", expand=True)
-        cols = 2 if per_page <= 4 else 3
-        rows = (len(page_items) + cols - 1) // cols
         for r in range(rows):
             grid.rowconfigure(r, weight=1)
         for c in range(cols):
             grid.columnconfigure(c, weight=1)
 
         sticky_active = self.app.sticky_focus.active_target
-        for idx, (en, _hi) in enumerate(page_items):
+        for idx, en in enumerate(page_labels):
             r, c = divmod(idx, cols)
             is_focused = en == sticky_active
+            is_next = en == "Next"
+            bg_col = pal["accent"] if is_focused else (pal["surface"] if is_next else pal["card"])
             btn = tk.Button(
                 grid,
                 text=self._format_card_label(en),
                 font=self.font_card,
-                bg=pal["accent"] if is_focused else pal["card"],
+                bg=bg_col,
                 fg="#FFFFFF" if is_focused else pal["text"],
                 activebackground=pal["card_hover"],
                 relief="flat",
@@ -372,22 +398,24 @@ class ArgusDesktopApp:
 
         pager = tk.Frame(self.body, bg=pal["bg"])
         pager.pack(fill="x", pady=(10, 0))
-        tk.Button(pager, text="⬅ Previous", font=self.font_sub, bg=pal["surface"], fg=pal["text"], relief="flat", padx=18, pady=8, command=lambda: self._step_page(-1)).pack(side="left")
-        tk.Label(pager, text=f"Page {self.ask_page + 1} / {max_page + 1}  ({'QUALIFIED' if self.app.settings.gaze_qualified else 'SIMULATION ONLY'})", font=self.font_sub, bg=pal["bg"], fg=pal["muted"]).pack(side="left", padx=20)
-        tk.Button(pager, text="Next ➡", font=self.font_sub, bg=pal["surface"], fg=pal["text"], relief="flat", padx=18, pady=8, command=lambda: self._step_page(1)).pack(side="right")
+        tk.Label(pager, text=f"Page {self.ask_page + 1} / {max_page + 1}  ({'4-CARD QUALIFIED' if per_page >= 4 else 'HORIZONTAL MODE'} | {'QUALIFIED' if self.app.settings.gaze_qualified else 'SIMULATION ONLY'})", font=self.font_sub, bg=pal["bg"], fg=pal["muted"]).pack(side="left", padx=6)
 
     def _set_category(self, category: str) -> None:
         self.ask_category = category
-        self.ask_page = 0
+        cat_start = {"Essentials": 0, "Activities": 4, "Responses": 3}.get(category, 0)
+        self.ask_page = cat_start
         self.app.sticky_focus.reset()
         self.render_current_section()
 
     def _step_page(self, delta: int) -> None:
-        items = ASK_CARD_CATALOG[self.ask_category]
-        per_page = self._cards_per_page()
-        max_page = max(0, (len(items) - 1) // per_page)
-        self.ask_page = (self.ask_page + delta) % (max_page + 1)
+        now = time.monotonic()
+        if (now - self._last_nav_advance_s) < 0.25:
+            return
+        self._last_nav_advance_s = now
+        total = len(ASK_SIX_PAGES) if self._cards_per_page() >= 4 else len(ASK_HORIZONTAL_ITEMS)
+        self.ask_page = (self.ask_page + delta) % total
         self.app.sticky_focus.reset()
+        self.app.patient_ui.dwell_elapsed_s = 0.0
         self.render_current_section()
 
     def _toggle_rest_eyes(self) -> None:
@@ -396,12 +424,19 @@ class ArgusDesktopApp:
         self.render_current_section()
 
     def begin_confirmation(self, label: str) -> None:
-        """Enter dedicated full-sized Confirmation view, resetting sticky lock and dwell."""
+        """Handle navigation/rest/repeat directly, or open Confirm(LEFT)/Cancel(RIGHT) view."""
         if label == "Next":
             self._step_page(1)
             return
         if label == "Previous":
             self._step_page(-1)
+            return
+        if label == "Rest Eyes":
+            self._toggle_rest_eyes()
+            return
+        if label == "Repeat":
+            self.app.dispatch_ask_card("Repeat", source="ui_click")
+            self.app.sticky_focus.reset()
             return
         if label == "Cancel":
             self.cancel_confirmation(reason="user_cancel")
@@ -441,14 +476,16 @@ class ArgusDesktopApp:
     def _render_confirmation_view(self) -> None:
         pal = self._palette()
         lbl = self.confirmation_target or ""
+        icon = CARD_ICONS.get(lbl, "•")
+        hi = HINDI_ONLY_MAP.get(lbl, lbl)
         rem = max(0.0, self.app.settings.confirmation_timeout_s - (time.monotonic() - self.confirmation_started_s))
         tk.Label(
             self.body,
-            text=f"Confirm Request:\n{self._format_card_label(lbl)}\n(Timeout: {rem:.1f}s)",
+            text=f"{icon}\nDo you need {lbl}?\nक्या आपको {hi} चाहिए?\n(Countdown: {rem:.1f}s)",
             font=self.font_title,
             bg=pal["surface"],
             fg=pal["text"],
-            pady=24,
+            pady=20,
         ).pack(fill="x", pady=(0, 20))
 
         row = tk.Frame(self.body, bg=pal["bg"])
@@ -456,6 +493,17 @@ class ArgusDesktopApp:
         row.columnconfigure(0, weight=1)
         row.columnconfigure(1, weight=1)
         row.rowconfigure(0, weight=1)
+
+        btn_confirm = tk.Button(
+            row,
+            text="✔  CONFIRM\nपुष्टि करें",
+            font=self.font_card,
+            bg=pal["success"],
+            fg="#FFFFFF",
+            relief="flat",
+            command=lambda: self.confirm_pending(source="ui_click"),
+        )
+        btn_confirm.grid(row=0, column=0, sticky="nsew", padx=16, pady=16)
 
         btn_cancel = tk.Button(
             row,
@@ -466,19 +514,8 @@ class ArgusDesktopApp:
             relief="flat",
             command=lambda: self.cancel_confirmation(reason="user_cancel"),
         )
-        btn_cancel.grid(row=0, column=0, sticky="nsew", padx=16, pady=16)
-
-        btn_confirm = tk.Button(
-            row,
-            text="✅  CONFIRM\nपुष्टि करें",
-            font=self.font_card,
-            bg=pal["success"],
-            fg="#FFFFFF",
-            relief="flat",
-            command=lambda: self.confirm_pending(source="ui_click"),
-        )
-        btn_confirm.grid(row=0, column=1, sticky="nsew", padx=16, pady=16)
-        self._card_widgets.extend([("Cancel", btn_cancel), ("Confirm", btn_confirm)])
+        btn_cancel.grid(row=0, column=1, sticky="nsew", padx=16, pady=16)
+        self._card_widgets.extend([("Confirm", btn_confirm), ("Cancel", btn_cancel)])
 
     def _render_drive_view(self) -> None:
         pal = self._palette()
@@ -535,21 +572,20 @@ class ArgusDesktopApp:
         canvas = cv2.flip(frame_bgr, 1)
         h, w = canvas.shape[:2]
         if pred is not None:
-            hands = pred.all_hands_landmarks or ((pred.landmarks_norm,) if pred.landmarks_norm is not None else ())
-            palette = [(0, 255, 160), (0, 165, 255)]
-            for h_idx, h_pts in enumerate(hands):
-                col = palette[h_idx % len(palette)]
-                pts_px = [(int(round((1.0 - float(x)) * w)), int(round(float(y) * h))) for x, y, _ in h_pts]
+            is_multi = pred.rejected_reason == "multi_hand_ambiguity"
+            if not is_multi and pred.landmarks_norm is not None:
+                pts_px = [(int(round((1.0 - float(x)) * w)), int(round(float(y) * h))) for x, y, _ in pred.landmarks_norm]
                 for a, b in HAND_CONNECTIONS:
-                    cv2.line(canvas, pts_px[a], pts_px[b], col, 2, cv2.LINE_AA)
+                    cv2.line(canvas, pts_px[a], pts_px[b], (0, 255, 160), 2, cv2.LINE_AA)
                 for j_idx, (px, py) in enumerate(pts_px):
                     r = 5 if j_idx in (4, 8, 12, 16, 20) else 3
-                    cv2.circle(canvas, (px, py), r, (255, 255, 255) if r == 3 else col, -1, cv2.LINE_AA)
+                    cv2.circle(canvas, (px, py), r, (255, 255, 255) if r == 3 else (0, 255, 160), -1, cv2.LINE_AA)
             cv2.rectangle(canvas, (0, 0), (w, 58), (11, 25, 44), -1)
-            status = f"{pred.stable_label.upper()} -> {pred.command_intent} | Conf: {pred.confidence:.2f} | Hand: {pred.handedness}"
-            if pred.rejected_reason == "multi_hand_ambiguity":
-                status = f"MULTI-HAND AMBIGUITY ({len(hands)} hands) -> STOP"
-            cv2.putText(canvas, status, (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (248, 250, 252), 1, cv2.LINE_AA)
+            if is_multi:
+                status = "Use only one hand -> STOP"
+            else:
+                status = f"{pred.stable_label.upper()} -> {pred.command_intent} | Conf: {pred.confidence:.2f} | Hand: {pred.handedness}"
+            cv2.putText(canvas, status, (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (0, 120, 255) if is_multi else (248, 250, 252), 2 if is_multi else 1, cv2.LINE_AA)
             cv2.putText(canvas, f"FPS: {self.app.telemetry.fps:.1f} | Lat: {pred.landmark_ms + pred.infer_ms:.1f} ms", (12, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (20, 184, 166), 1, cv2.LINE_AA)
         return canvas
 
@@ -654,7 +690,10 @@ class ArgusDesktopApp:
                 if elapsed >= self.app.settings.confirmation_timeout_s:
                     self.cancel_confirmation(reason="timeout")
             if self.app.active_section == "DRIVE":
-                self._draw_drive_sim_canvas()
+                cur_sim = (self.app.drive_command.value, self.app.estop_latched)
+                if cur_sim != self._last_sim_state:
+                    self._draw_drive_sim_canvas()
+                    self._last_sim_state = cur_sim
                 if self._drive_preview_label is not None and self._drive_preview_label.winfo_exists() and self._latest_preview_bgr is not None:
                     vis_bgr = self._render_hand_skeleton_frame(self._latest_preview_bgr, self.app.last_hand_pred)
                     vis_rgb = cv2.cvtColor(cv2.resize(vis_bgr, (640, 480)), cv2.COLOR_BGR2RGB)

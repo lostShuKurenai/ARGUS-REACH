@@ -44,7 +44,7 @@ class TestMilestone8DemosAndHand(unittest.TestCase):
                 # Confirmation uses 2 large horizontally separated Cancel & Confirm cards
                 gui.begin_confirmation("Water")
                 crects = gui.compute_card_rects()
-                self.assertEqual([r.label for r in crects], ["Cancel", "Confirm"])
+                self.assertEqual([r.label for r in crects], ["Confirm", "Cancel"])
                 self.assertLess(crects[0].x2, crects[1].x1)
                 gui.cancel_confirmation(reason="m8_check")
 

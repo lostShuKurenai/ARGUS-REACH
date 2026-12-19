@@ -472,7 +472,6 @@ class HandGestureEngine:
 
         if hand_count > 1:
             self.reset()
-            multi_pts = tuple(_extract_landmark_array(hl) for hl in result.hand_landmarks)
             return HandGesturePrediction(
                 valid=False,
                 hand_detected=True,
@@ -488,8 +487,8 @@ class HandGestureEngine:
                 landmark_ms=landmark_ms,
                 infer_ms=0.0,
                 rejected_reason="multi_hand_ambiguity",
-                landmarks_norm=multi_pts[0],
-                all_hands_landmarks=multi_pts,
+                landmarks_norm=None,
+                all_hands_landmarks=None,
             )
 
         handedness = "UNKNOWN"

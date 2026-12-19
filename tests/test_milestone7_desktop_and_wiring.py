@@ -51,7 +51,7 @@ class TestMilestone7DesktopAndWiring(unittest.TestCase):
                 # 4. Confirmation view recomputes target geometry & resets sticky lock
                 gui.begin_confirmation("Water")
                 conf_rects = gui.compute_card_rects()
-                self.assertEqual({r.label for r in conf_rects}, {"Cancel", "Confirm"})
+                self.assertEqual({r.label for r in conf_rects}, {"Confirm", "Cancel"})
                 self.assertIsNone(app.sticky_focus.active_target)
                 gui.cancel_confirmation(reason="test_cancel")
                 self.assertIn("test_cancel", gui.confirmation_failure_reasons)
