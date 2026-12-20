@@ -152,14 +152,33 @@ class CaregiverDashboardServer:
                 if path == "/login.js":
                     self._send_text(200, LOGIN_JS, "application/javascript; charset=utf-8")
                     return
-                if path in ("/brand/argus-lockup.jpg", "/brand/argus-wordmark.jpg"):
-                    artwork = LOCKUP if path.endswith("lockup.jpg") else WORDMARK
+                if path in ("/brand/argus-lockup.jpg", "/brand/argus-wordmark.jpg", "/brand/argus-logo.png"):
+                    if path.endswith("argus-logo.png"):
+                        artwork = Path("assets/ui/classic_pro/argus_logo.png")
+                        ctype = "image/png"
+                    else:
+                        artwork = LOCKUP if path.endswith("lockup.jpg") else WORDMARK
+                        ctype = "image/jpeg"
                     if not artwork.is_file():
                         self.send_error(404)
                         return
                     body = artwork.read_bytes()
                     self.send_response(200)
-                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if path.startswith("/assets/ui/classic_pro/") and path.endswith((".jpg", ".png")):
+                    fname = Path(path).name
+                    asset = Path("assets/ui/classic_pro") / fname
+                    if not asset.is_file():
+                        self.send_error(404)
+                        return
+                    body = asset.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png" if fname.endswith(".png") else "image/jpeg")
                     self.send_header("Content-Length", str(len(body)))
                     self.send_header("Cache-Control", "public, max-age=86400")
                     self.end_headers()

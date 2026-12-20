@@ -218,7 +218,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 desktop.set_camera_status(f"GAZE INIT ERROR: {gaze_ctrl.init_error}")
             else:
                 desktop.set_camera_status("CAMERA ACTIVE")
-            desktop.run()
+            try:
+                desktop.run()
+            except KeyboardInterrupt:
+                pass
             return 0
 
         win = "ARGUS Reach Unified"

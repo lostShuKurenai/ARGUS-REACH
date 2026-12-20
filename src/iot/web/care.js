@@ -13,7 +13,42 @@ const HI = {
   "Pain": "Pain / दर्द",
   "Yes": "Yes / हाँ",
   "No": "No / नहीं",
-  "Family": "Family / परिवार"
+  "Family": "Family / परिवार",
+  "Rest": "Rest / आराम",
+  "Discomfort": "Discomfort / बेचैनी",
+  "Caregiver": "Caregiver / देखभालकर्ता",
+  "Call Caregiver": "Call Caregiver / देखभालकर्ता",
+  "Garden": "Garden / बगीचा",
+  "Outside": "Outside / बाहर",
+  "Music": "Music / संगीत",
+  "Television": "Television / टीवी",
+  "Conversation": "Conversation / बातचीत",
+  "Sleep": "Sleep / नींद",
+  "Bed": "Bed / बिस्तर"
+};
+const REQ_PHOTO = {
+  "Water": "water.jpg",
+  "Food": "food.jpg",
+  "Meal": "food.jpg",
+  "Medicine": "medicine.jpg",
+  "Medicine request": "medicine.jpg",
+  "Toilet": "washroom.jpg",
+  "Washroom": "washroom.jpg",
+  "Rest": "rest.jpg",
+  "Pain": "pain.jpg",
+  "Family": "family.jpg",
+  "Help": "help.jpg",
+  "Assistance": "help.jpg",
+  "Caregiver": "caregiver.jpg",
+  "Call Caregiver": "caregiver.jpg",
+  "Garden": "garden.jpg",
+  "Outside": "outside.jpg",
+  "Sleep": "sleep.jpg",
+  "Bed": "bed.jpg",
+  "Yes": "yes.jpg",
+  "No": "no.jpg",
+  "Music": "music.jpg",
+  "Television": "television.jpg"
 };
 let alertMode = "OFF";
 try { alertMode = localStorage.getItem("argus_alert_mode") || "OFF"; } catch {}
@@ -240,10 +275,14 @@ for (const id of ["reqFilterDate", "reqFilterStatus"]) {
   byId(id).addEventListener("change", () => { if (loaded) renderHistory(); });
 }
 
+function reqPhotoTag(r) {
+  const f = REQ_PHOTO[r.request_type] || REQ_PHOTO[r.canonical_type];
+  return f ? `<img class="req-thumb" src="/assets/ui/classic_pro/${escapeHtml(f)}" alt="">` : "";
+}
 function renderRequestCards(requests, escalated) {
   return requests.map(r => `
     <article class="req-card">
-      <div>${requestTitle(r)} ${requestStatus(r)} ${requestPriority(r)}</div>
+      <div>${reqPhotoTag(r)}${requestTitle(r)} ${requestStatus(r)} ${requestPriority(r)}</div>
       <div class="notice">${requestMeta(r)}</div>
       ${escalated.includes(r.request_id) ? '<p class="notice">SIMULATED · Unanswered for 30 seconds</p>' : ""}
       <div class="btn-row">
@@ -423,7 +462,7 @@ function setTheme(theme) {
   themeButton.textContent = theme === "light" ? "Dark theme" : "Light theme";
   try { localStorage.setItem("argus_care_theme", theme); } catch {}
 }
-try { setTheme(localStorage.getItem("argus_care_theme") || "dark"); } catch {}
+try { setTheme(localStorage.getItem("argus_care_theme") || "light"); } catch {}
 themeButton.addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"));
 byId("languageToggle").addEventListener("click", event => {
   careLanguage = careLanguage === "en" ? "hi" : "en";

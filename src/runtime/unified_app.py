@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import json
 import logging
 import os
 from pathlib import Path
@@ -20,25 +21,26 @@ from src.iot.protocol import CANONICAL_REQUEST_SCHEMA, LocalIoTStateStore, resol
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
 from src.runtime.latency_profiler import PipelineLatencyProfiler
 from src.runtime.sticky_focus import StickyFocusConfig, StickyFocusController
+from src.sim.simulator import DifferentialDriveSimulator, SimulatorState
 
 logger = logging.getLogger(__name__)
 
 SECTIONS: Tuple[str, ...] = ("ASK", "DRIVE", "CARE", "SETTINGS")
 
 ASK_PAGE_GROUPS = (
-    ("Essentials", ("Water", "Food", "Medicine")),
-    ("Essentials", ("Washroom", "Rest", "Pain")),
-    ("Essentials", ("Help", "Discomfort", "Caregiver")),
-    ("Activities", ("Family", "Garden", "Outside")),
-    ("Activities", ("Music", "Television", "Conversation")),
+    ("Essential Needs", ("Water", "Food", "Medicine")),
+    ("Health", ("Washroom", "Rest", "Pain")),
+    ("Assistance", ("Family", "Help", "Caregiver")),
+    ("Activities", ("Garden", "Outside", "Bed")),
     ("Responses", ("Yes", "No", "Repeat")),
+    ("Relaxation", ("Music", "Television", "Rest Eyes")),
 )
 ASK_SIX_PAGES = tuple((*labels, "Next") for _, labels in ASK_PAGE_GROUPS)
 ASK_LOCAL_LABELS = {
     "Next": "आगे", "Previous": "पिछला", "Repeat": "दोहराएं",
     "Confirm": "पुष्टि करें", "Cancel": "रद्द करें", "Rest Eyes": "आंखों को आराम दें",
 }
-ASK_HINDI_OVERRIDES = {"Food": "खाना", "Medicine": "दवाई"}
+ASK_HINDI_OVERRIDES = {"Food": "भोजन", "Medicine": "दवाई", "Caregiver": "देखभालकर्ता", "Bed": "बिस्तर"}
 
 
 def ask_label_hi(label: str) -> str:
@@ -57,8 +59,11 @@ ASK_CARD_CATALOG = {
         for group, labels in ASK_PAGE_GROUPS if group == category
         for label in labels
     )
-    for category in ("Essentials", "Activities", "Responses")
+    for category, _ in ASK_PAGE_GROUPS
 }
+ASK_CARD_CATALOG["Essentials"] = (
+    ASK_CARD_CATALOG["Essential Needs"] + ASK_CARD_CATALOG["Health"] + ASK_CARD_CATALOG["Assistance"]
+)
 
 
 _HAND_INTENT_TO_CMD: Dict[str, WheelchairCommand] = {
@@ -147,6 +152,11 @@ class UnifiedSettingsState:
     sticky_focus_enabled: bool = True
     discrete_gaze_mode: bool = True
     minimal_cursor: bool = False
+    theme: str = "light"
+    text_scale_pct: int = 100
+    auto_scan_enabled: bool = False
+    camera_preview_enabled: bool = False
+    simple_mode: bool = False
 
 
 class ArgusUnifiedApp:
@@ -164,9 +174,11 @@ class ArgusUnifiedApp:
         demo_mode: bool = False,
         gaze_boundary: Optional[GazeStabilizationBoundary] = None,
         hand_engine: Optional[HandGestureEngine] = None,
+        settings_path: Optional[Path] = Path("configs/desktop_ui_settings.json"),
     ) -> None:
         self.active_section: str = "ASK"
         self.demo_mode: bool = bool(demo_mode)
+        self.settings_path: Optional[Path] = Path(settings_path) if settings_path is not None else None
         self.gaze_boundary = gaze_boundary or GazeStabilizationBoundary(GazeStabilizationConfig())
         self.store = LocalIoTStateStore(db_path=db_path or Path("reports/unified_care.db"))
         self.patient_ui = PatientCommunicationController(
@@ -178,6 +190,9 @@ class ArgusUnifiedApp:
         self.safety_controller = SafetyController(SafetyConfig())
         self.motor_driver = DryRunMotorDriver()  # Physical motors strictly disabled
         self.hand_engine = hand_engine
+        self.simulator = DifferentialDriveSimulator()
+        self.drive_armed: bool = False
+        self._last_sim_step_s: Optional[float] = None
 
         self.estop_latched: bool = False
         self.drive_command: WheelchairCommand = WheelchairCommand.STOP
@@ -186,6 +201,7 @@ class ArgusUnifiedApp:
         self.ask_feedback = ""
         self.telemetry = UnifiedTelemetry()
         self.settings = UnifiedSettingsState()
+        self._load_persisted_settings()
         self.latency_profiler = PipelineLatencyProfiler()
         self.sticky_focus = StickyFocusController(StickyFocusConfig(enabled=self.settings.sticky_focus_enabled))
         self.interaction_state: str = "IDLE"
@@ -209,15 +225,64 @@ class ArgusUnifiedApp:
             self.care_view.access_token = self.care_server.auth_token or ""
             self.care_view.connected = True
 
+    def _load_persisted_settings(self) -> None:
+        p = self.settings_path
+        if p is None or not p.is_file():
+            return
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if isinstance(raw.get("theme"), str) and raw["theme"] in ("light", "navy_teal", "dark", "high_contrast"):
+            self.settings.theme = "dark" if raw["theme"] == "navy_teal" else raw["theme"]
+        if isinstance(raw.get("language"), str) and raw["language"] in ("en_hi", "en", "hi"):
+            self.settings.language = raw["language"]
+        if isinstance(raw.get("text_scale_pct"), (int, float)) and int(raw["text_scale_pct"]) in (100, 115, 130):
+            self.settings.text_scale_pct = int(raw["text_scale_pct"])
+        if isinstance(raw.get("dwell_seconds"), (int, float)):
+            self.set_dwell_and_timeout(dwell_seconds=float(raw["dwell_seconds"]))
+        if isinstance(raw.get("filter_profile"), str):
+            try:
+                self.set_filter_profile(raw["filter_profile"])
+            except Exception:
+                pass
+        for key in ("tts_enabled", "auto_scan_enabled", "camera_preview_enabled", "simple_mode", "minimal_cursor"):
+            if key in raw:
+                setattr(self.settings, key, bool(raw[key]))
+
+    def save_settings(self) -> None:
+        p = self.settings_path
+        if p is None:
+            return
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "theme": self.settings.theme,
+                "language": self.settings.language,
+                "text_scale_pct": int(self.settings.text_scale_pct),
+                "dwell_seconds": float(self.settings.dwell_seconds),
+                "filter_profile": self.settings.filter_profile,
+                "tts_enabled": bool(self.settings.tts_enabled),
+                "auto_scan_enabled": bool(self.settings.auto_scan_enabled),
+                "camera_preview_enabled": bool(self.settings.camera_preview_enabled),
+                "simple_mode": bool(self.settings.simple_mode),
+                "minimal_cursor": bool(self.settings.minimal_cursor),
+            }
+            p.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        except Exception:
+            logger.exception("Failed to save UI settings")
+
     def switch_section(self, section: str) -> str:
         """Switch between ASK, DRIVE, CARE, and SETTINGS."""
         sec = section.upper()
         if sec not in SECTIONS:
             raise ValueError(f"Unknown section {section!r}; expected one of {SECTIONS}")
         self.active_section = sec
-        # Safety: leaving DRIVE immediately resets active drive intent to STOP
+        # Safety: leaving DRIVE immediately disarms and resets active drive intent to STOP
         if sec != "DRIVE":
+            self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
+            self._last_sim_step_s = None
             self.motor_driver.send_command(self.safety_controller._make_stop_packet(reason="section_switch_stop", now_s=time.monotonic()))
         return self.active_section
 
@@ -343,6 +408,32 @@ class ArgusUnifiedApp:
             speak_local_tts(label)
         return True
 
+    def set_drive_armed(self, armed: bool) -> bool:
+        """Arm or disarm virtual wheelchair simulation (blocked if E-STOP is latched)."""
+        if self.estop_latched:
+            self.drive_armed = False
+            self.drive_command = WheelchairCommand.STOP
+            return False
+        self.drive_armed = bool(armed)
+        if not self.drive_armed:
+            self.drive_command = WheelchairCommand.STOP
+        self._last_sim_step_s = time.monotonic()
+        return self.drive_armed
+
+    def step_simulator(self, *, camera_active: bool = True, now_s: Optional[float] = None) -> SimulatorState:
+        """Advance DifferentialDriveSimulator safely with real dt clamping and fault/E-STOP checks."""
+        ts = time.monotonic() if now_s is None else float(now_s)
+        dt = 0.04 if self._last_sim_step_s is None else max(0.0, min(0.25, ts - self._last_sim_step_s))
+        self._last_sim_step_s = ts
+        effective_cmd = self.drive_command if (camera_active and self.drive_armed and not self.estop_latched) else WheelchairCommand.STOP
+        return self.simulator.step(
+            effective_cmd,
+            dt,
+            simulated_armed=self.drive_armed and camera_active,
+            emergency_stop=self.estop_latched,
+            mode="HAND_V2",
+        )
+
     def step_drive_hand(self, hand_pred: HandGesturePrediction) -> WheelchairCommand:
         """Update DRIVE virtual wheelchair simulation from Hand V2 prediction."""
         self.last_hand_pred = hand_pred
@@ -350,36 +441,46 @@ class ArgusUnifiedApp:
 
         if hand_pred.emergency_stop or hand_pred.stable_label == "closed_fist":
             self.estop_latched = True
+            self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
             self.motor_driver.send_command(self.safety_controller.trigger_emergency_stop("hand_closed_fist"))
+            self.step_simulator(camera_active=True)
             return self.drive_command
 
         if self.estop_latched:
+            self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
             self.motor_driver.send_command(self.safety_controller.trigger_emergency_stop("estop_latched"))
+            self.step_simulator(camera_active=True)
             return self.drive_command
 
         if not hand_pred.valid or not hand_pred.hand_detected:
             self.drive_command = WheelchairCommand.STOP
+            self.step_simulator(camera_active=True)
             return self.drive_command
 
         self.drive_command = _HAND_INTENT_TO_CMD.get(hand_pred.command_intent, WheelchairCommand.STOP)
+        self.step_simulator(camera_active=True)
         return self.drive_command
 
     def trigger_emergency_stop(self, reason: str = "operator_estop") -> WheelchairCommand:
         """Latch EMERGENCY STOP across all sections."""
         self.estop_latched = True
+        self.drive_armed = False
         self.drive_command = WheelchairCommand.STOP
         self.motor_driver.send_command(self.safety_controller.trigger_emergency_stop(reason))
+        self.step_simulator(camera_active=False)
         return self.drive_command
 
     def reset_emergency_stop(self) -> None:
-        """Explicitly clear latched EMERGENCY STOP."""
+        """Explicitly clear latched EMERGENCY STOP and return disarmed."""
         self.estop_latched = False
+        self.drive_armed = False
         self.drive_command = WheelchairCommand.STOP
         self.safety_controller.reset_emergency_stop()
         if self.hand_engine is not None:
             self.hand_engine.reset()
+        self.step_simulator(camera_active=False)
 
     def toggle_care_token_visibility(self) -> bool:
         self.care_view.token_visible = not self.care_view.token_visible

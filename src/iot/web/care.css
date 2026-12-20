@@ -147,22 +147,27 @@ summary .badge { margin-inline-start: var(--space-2); }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f4f3f7;
-  --surface: #fff;
-  --elevated: #ebe8f2;
-  --line: #c5bfd0;
-  --control-line: #746d80;
-  --text: #191423;
-  --muted: #514a5d;
-  --purple-light: #5123a5;
-  --selected: #e6dcfa;
-  --success: #146242;
-  --warning: #714400;
-  --danger: #8f2437;
-  --success-surface: #d4f0e2;
+  --bg: #f5f6f0;
+  --surface: #ffffff;
+  --elevated: #e4efeb;
+  --line: #dfe3dc;
+  --control-line: #8ca098;
+  --text: #172926;
+  --muted: #60736a;
+  --purple-light: #0c6b68;
+  --selected: #e4efeb;
+  --success: #0c6b68;
+  --warning: #8a5600;
+  --danger: #b92525;
+  --success-surface: #e0f0e6;
   --warning-surface: #fff0d4;
-  --danger-surface: #f9e0e4;
-  --focus: 2px solid #5123a5;
-  --shadow: 0 12px 38px #26183b10;
+  --danger-surface: #fdeaea;
+  --focus: 2px solid #0c6b68;
+  --shadow: 0 4px 18px #1729260a;
 }
+:root[data-theme="light"] .site-header { background: #ffffff; border-bottom: 1px solid #dfe3dc; }
+:root[data-theme="light"] .brand .logo { background: #050505; border-radius: 6px; padding: 3px 6px; }
+:root[data-theme="light"] button.primary, :root[data-theme="light"] button.ack { background: #0c6b68; border-color: #0c6b68; color: #ffffff; }
+:root[data-theme="light"] button.primary:hover:not(:disabled), :root[data-theme="light"] button.ack:hover:not(:disabled) { background: #09524f; border-color: #09524f; }
+.req-thumb { width: 76px; height: 42px; object-fit: contain; border-radius: 6px; background: #c4beb4; vertical-align: middle; margin-inline-end: 10px; border: 1px solid var(--line); }
 #viewAllRequests, #resumeRestEyesBtn, #demoArchive { margin-top: var(--space-3); }

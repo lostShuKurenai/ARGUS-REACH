@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 import math
+from pathlib import Path
 import subprocess
 import threading
 import time
@@ -23,67 +24,126 @@ from src.iot.care_launcher import open_url_in_brave_once
 from src.runtime.unified_app import ASK_LOCAL_LABELS, ASK_PAGE_GROUPS, ASK_SIX_PAGES, SECTIONS, ArgusUnifiedApp, ask_label_hi
 
 THEMES: Dict[str, Dict[str, str]] = {
-    "navy_teal": {
-        "bg": "#0F1724",
-        "surface": "#0F1724",
-        "nav": "#192636",
-        "nav_active": "#144456",
-        "card": "#182436",
-        "card_active": "#123D50",
-        "card_border": "#304055",
-        "next_card": "#182436",
-        "accent": "#144456",
-        "accent_bright": "#22D3EE",
-        "text": "#F8FAFC",
-        "hindi": "#94A3B8",
-        "muted": "#94A3B8",
-        "danger": "#F87171",
+    "light": {
+        "bg": "#F5F6F0",
+        "surface": "#FFFFFF",
+        "nav": "#FFFFFF",
+        "nav_active": "#E4EFEB",
+        "card": "#FFFFFF",
+        "card_active": "#E4EFEB",
+        "card_border": "#DFE3DC",
+        "next_card": "#FFFFFF",
+        "accent": "#0C6B68",
+        "accent_bright": "#0C6B68",
+        "lime": "#B9ED3A",
+        "purple": "#7838F5",
+        "text": "#172926",
+        "hindi": "#60736A",
+        "muted": "#60736A",
+        "status_bg": "#E0F0E6",
+        "status_fg": "#235C45",
+        "urgent_bg": "#FFF0EA",
+        "urgent_fg": "#B92525",
+        "confirm_bg": "#0C6B68",
+        "confirm_accent": "#4ADE80",
+        "cancel_bg": "#EFEDEB",
+        "cancel_accent": "#B92525",
+        "photo_bg": "#C4BEB4",
+        "danger": "#B92525",
         "warn": "#D97706",
-        "success": "#34D399",
+        "success": "#0C6B68",
+    },
+    "dark": {
+        "bg": "#141418",
+        "surface": "#202126",
+        "nav": "#202126",
+        "nav_active": "#252923",
+        "card": "#202126",
+        "card_active": "#252923",
+        "card_border": "#55555E",
+        "next_card": "#202126",
+        "accent": "#B5F242",
+        "accent_bright": "#B5F242",
+        "lime": "#B5F242",
+        "purple": "#7838F5",
+        "text": "#F5F5F5",
+        "hindi": "#BABBC0",
+        "muted": "#BABBC0",
+        "status_bg": "#252923",
+        "status_fg": "#B5F242",
+        "urgent_bg": "#382127",
+        "urgent_fg": "#F87171",
+        "confirm_bg": "#16382B",
+        "confirm_accent": "#4ADE80",
+        "cancel_bg": "#382127",
+        "cancel_accent": "#F87171",
+        "photo_bg": "#2E2F36",
+        "danger": "#F87171",
+        "warn": "#F59E0B",
+        "success": "#4ADE80",
     },
     "high_contrast": {
         "bg": "#000000",
         "surface": "#111827",
         "nav": "#111827",
         "nav_active": "#1E3A8A",
-        "card": "#1F2937",
-        "card_active": "#123D50",
+        "card": "#111827",
+        "card_active": "#1E3A8A",
         "card_border": "#FACC15",
-        "next_card": "#0284C7",
-        "accent": "#00E5FF",
+        "next_card": "#111827",
+        "accent": "#FACC15",
         "accent_bright": "#FACC15",
+        "lime": "#FACC15",
+        "purple": "#C084FC",
         "text": "#F8FAFC",
         "hindi": "#FDE047",
         "muted": "#E5E7EB",
+        "status_bg": "#1F2937",
+        "status_fg": "#FACC15",
+        "urgent_bg": "#450A0A",
+        "urgent_fg": "#FCA5A5",
+        "confirm_bg": "#14532D",
+        "confirm_accent": "#4ADE80",
+        "cancel_bg": "#450A0A",
+        "cancel_accent": "#F87171",
+        "photo_bg": "#1F2937",
         "danger": "#DC2626",
         "warn": "#F59E0B",
         "success": "#16A34A",
     },
-    "light": {
-        "bg": "#E2E8F0",
-        "surface": "#FFFFFF",
-        "nav": "#F1F5F9",
-        "nav_active": "#BCE4EE",
-        "card": "#F8FAFC",
-        "card_active": "#CBECF4",
-        "card_border": "#8299AF",
-        "next_card": "#F8FAFC",
-        "accent": "#0E7490",
-        "accent_bright": "#155E75",
-        "text": "#0F172A",
-        "hindi": "#334155",
-        "muted": "#475569",
-        "danger": "#F87171",
-        "warn": "#D97706",
-        "success": "#34D399",
-    },
+}
+# Preserve navy_teal key as alias to dark for backward compatibility with older tests
+THEMES["navy_teal"] = THEMES["dark"]
+
+CARD_PHOTO_SLUGS: Dict[str, str] = {
+    "Water": "water",
+    "Food": "food",
+    "Medicine": "medicine",
+    "Washroom": "washroom",
+    "Rest": "rest",
+    "Pain": "pain",
+    "Family": "family",
+    "Help": "help",
+    "Caregiver": "caregiver",
+    "Call Caregiver": "call_caregiver",
+    "Garden": "garden",
+    "Outside": "outside",
+    "Bed": "bed",
+    "Sleep": "sleep",
+    "Yes": "yes",
+    "No": "no",
+    "Repeat": "repeat",
+    "Music": "music",
+    "Television": "television",
+    "Rest Eyes": "rest_eyes",
+    "Next": "next",
 }
 
 ASK_HORIZONTAL_ITEMS = tuple(label for _, labels in ASK_PAGE_GROUPS for label in labels)
 HINDI_ONLY_MAP = {**{label: ask_label_hi(label) for label in ASK_HORIZONTAL_ITEMS}, **ASK_LOCAL_LABELS}
 CONFIRMATION_QUESTIONS = {
     "Water": ("Do you need water?", "क्या आपको पानी चाहिए?"),
-    "Food": ("Do you need food?", "क्या आपको खाना चाहिए?"),
+    "Food": ("Do you need food?", "क्या आपको भोजन चाहिए?"),
     "Medicine": ("Do you need medicine?", "क्या आपको दवाई चाहिए?"),
     "Washroom": ("Do you need the washroom?", "क्या आपको शौचालय जाना है?"),
     "Rest": ("Would you like to rest?", "क्या आप आराम करना चाहते हैं?"),
@@ -94,6 +154,8 @@ CONFIRMATION_QUESTIONS = {
     "Family": ("Would you like to see your family?", "क्या आप अपने परिवार से मिलना चाहते हैं?"),
     "Garden": ("Would you like to go to the garden?", "क्या आप बगीचे में जाना चाहते हैं?"),
     "Outside": ("Would you like to go outside?", "क्या आप बाहर जाना चाहते हैं?"),
+    "Bed": ("Would you like to go to bed?", "क्या आप बिस्तर पर जाना चाहते हैं?"),
+    "Sleep": ("Would you like to sleep?", "क्या आप सोना चाहते हैं?"),
     "Music": ("Would you like to listen to music?", "क्या आप संगीत सुनना चाहते हैं?"),
     "Television": ("Would you like to watch television?", "क्या आप टीवी देखना चाहते हैं?"),
     "Conversation": ("Would you like to talk?", "क्या आप बात करना चाहते हैं?"),
@@ -237,14 +299,15 @@ class ArgusDesktopApp:
         self,
         app: ArgusUnifiedApp,
         *,
-        theme: str = "navy_teal",
+        theme: Optional[str] = None,
         fullscreen: bool = False,
         camera_step_fn: Optional[Callable[[], Optional[np.ndarray]]] = None,
         gaze_controller: Optional[LiveGazeController] = None,
         preview_if_unqualified: bool = False,
     ) -> None:
         self.app = app
-        self.theme_name = theme if theme in THEMES else "navy_teal"
+        chosen_theme = theme or getattr(app.settings, "theme", "light")
+        self.theme_name = chosen_theme if chosen_theme in THEMES else "light"
         self.fullscreen = bool(fullscreen)
         self._camera_step_fn = camera_step_fn
         self.gaze_controller = gaze_controller
@@ -252,7 +315,7 @@ class ArgusDesktopApp:
         self.root = tk.Tk()
         self.root.title("ARGUS Reach — Assistive Communication & Mobility Control")
         self.root.geometry("1280x840")
-        self.root.minsize(900, 650)
+        self.root.minsize(800, 520)
         if self.fullscreen:
             self.root.attributes("-fullscreen", True)
 
@@ -261,8 +324,9 @@ class ArgusDesktopApp:
         self.font_section = tkfont.Font(family=self.ui_font_family, size=-21, weight="bold")
         self.font_card = tkfont.Font(family=self.ui_font_family, size=-24, weight="bold")
         self.font_hindi = tkfont.Font(family="Noto Sans Devanagari", size=-18)
-        self.font_sub = tkfont.Font(family=self.ui_font_family, size=-16)
-        self.font_small = tkfont.Font(family=self.ui_font_family, size=-14)
+        self.font_sub = tkfont.Font(family=self.ui_font_family, size=-15)
+        self.font_small = tkfont.Font(family=self.ui_font_family, size=-13)
+        self._apply_text_scale()
         self._hindi_bitmaps: Dict[Tuple[str, str], ImageTk.PhotoImage] = {}
         self._hindi_face = None
         if features.check_feature("raqm"):
@@ -270,9 +334,15 @@ class ArgusDesktopApp:
                 filename = subprocess.check_output(
                     ["fc-match", "-f", "%{file}", "Noto Sans Devanagari"], text=True, timeout=1,
                 )
-                self._hindi_face = ImageFont.truetype(filename, 18, layout_engine=ImageFont.Layout.RAQM)
+                self._hindi_face = ImageFont.truetype(filename, 17, layout_engine=ImageFont.Layout.RAQM)
             except (OSError, subprocess.SubprocessError):
                 pass
+
+        # Preload Classic Pro logo & card photographs into memory (zero disk I/O during tick loop)
+        self._logo_photo: Optional[ImageTk.PhotoImage] = None
+        self._raw_card_images: Dict[str, Image.Image] = {}
+        self._card_photo_cache: Dict[Tuple[str, int, int, str], ImageTk.PhotoImage] = {}
+        self._load_classic_pro_assets()
 
         self.ask_page: int = 0
         self.rest_eyes_paused: bool = False
@@ -287,14 +357,18 @@ class ArgusDesktopApp:
         self._drive_sim_canvas: Optional[tk.Canvas] = None
         self._drive_sample: Optional[Tuple[np.ndarray, Optional[HandGesturePrediction]]] = None
         self._preview_photo: Optional[ImageTk.PhotoImage] = None
+        self._settings_preview_label: Optional[tk.Canvas] = None
+        self._settings_preview_img_id: Optional[int] = None
+        self._settings_preview_photo: Optional[ImageTk.PhotoImage] = None
         self._displayed_frame: Optional[np.ndarray] = None
         self._preview_size = (0, 0)
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
         self._dispatch_executor: Optional[ThreadPoolExecutor] = None
         self._pending_dispatch: Optional[Tuple[str, Future[bool]]] = None
-        self._last_sim_state: Optional[Tuple[str, bool]] = None
+        self._last_sim_state: Optional[Tuple[Any, ...]] = None
         self._last_nav_advance_s = 0.0
+        self._last_auto_scan_s = time.monotonic()
         self._latest_gaze_state = LiveGazeFrameState()
         self._camera_status_text = "CAMERA WAITING"
         self._gaze_lock = threading.Lock()
@@ -324,6 +398,61 @@ class ArgusDesktopApp:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.render_current_section()
 
+    def _apply_text_scale(self) -> None:
+        scale = float(getattr(self.app.settings, "text_scale_pct", 100)) / 100.0
+        self.font_title.configure(size=-max(20, round(28 * scale)))
+        self.font_section.configure(size=-max(16, round(21 * scale)))
+        self.font_card.configure(size=-max(18, round(24 * scale)))
+        self.font_hindi.configure(size=-max(14, round(17 * scale)))
+        self.font_sub.configure(size=-max(13, round(15 * scale)))
+
+    def _load_classic_pro_assets(self) -> None:
+        asset_dir = Path("assets/ui/classic_pro")
+        logo_path = asset_dir / "argus_logo.png"
+        if not logo_path.is_file():
+            logo_path = Path("assets/brand/argus-lockup.jpg")
+        if logo_path.is_file():
+            try:
+                logo_img = Image.open(logo_path).convert("RGBA")
+                target_h = 44
+                target_w = max(80, round(logo_img.width * (target_h / max(1, logo_img.height))))
+                logo_resized = logo_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                self._logo_photo = ImageTk.PhotoImage(logo_resized, master=self.root)
+            except Exception:
+                self._logo_photo = None
+        for label, slug in CARD_PHOTO_SLUGS.items():
+            for ext in (".jpg", ".png", ".webp"):
+                p = asset_dir / f"{slug}{ext}"
+                if p.is_file():
+                    try:
+                        img = Image.open(p).convert("RGB")
+                        img.thumbnail((700, 300), Image.Resampling.BILINEAR)
+                        self._raw_card_images[label] = img
+                    except Exception:
+                        pass
+                    break
+
+    def _get_card_photo(self, label: str, max_w: int, max_h: int, bg_hex: str) -> Optional[ImageTk.PhotoImage]:
+        raw = self._raw_card_images.get(label)
+        if raw is None or max_w < 24 or max_h < 24:
+            return None
+        key = (label, max_w, max_h, bg_hex)
+        cached = self._card_photo_cache.get(key)
+        if cached is not None:
+            return cached
+        src_w, src_h = raw.size
+        scale = min(max_w / max(1, src_w), max_h / max(1, src_h))
+        nw = max(1, round(src_w * scale))
+        nh = max(1, round(src_h * scale))
+        resized = raw.resize((nw, nh), Image.Resampling.BILINEAR)
+        backdrop = Image.new("RGB", (max_w, max_h), raw.getpixel((4, 4)))
+        backdrop.paste(resized, ((max_w - nw) // 2, (max_h - nh) // 2))
+        photo = ImageTk.PhotoImage(backdrop, master=self.root)
+        if len(self._card_photo_cache) >= 24:
+            self._card_photo_cache.clear()
+        self._card_photo_cache[key] = photo
+        return photo
+
     def _draw_hindi(self, c: tk.Canvas, x: float, y: float, text: str, color: str) -> None:
         if self._hindi_face is None:
             c.create_text(x, y, text=text, fill=color, font=self.font_hindi)
@@ -342,49 +471,57 @@ class ArgusDesktopApp:
     def _build_shell(self) -> None:
         pal = self._palette()
         self.root.configure(bg=pal["bg"])
-        self.header = tk.Frame(self.root, bg=pal["bg"], padx=8, pady=12)
+        self.header = tk.Frame(self.root, bg=pal["surface"], padx=24, pady=0)
         self.header.pack(fill="x", side="top")
-        top_row = tk.Frame(self.header, bg=pal["bg"])
+        top_row = tk.Frame(self.header, bg=pal["surface"], height=74)
         top_row.pack(fill="x")
-        badge = tk.Canvas(top_row, width=52, height=52, bg=pal["bg"], highlightthickness=0)
-        badge.pack(side="left", padx=(0, 10))
-        _draw_rounded_rect(badge, 1, 1, 51, 51, radius=15, fill="#135F74", outline="", width=0)
-        _draw_vector_icon(badge, "EYE_BADGE", 26, 26, 14, "#A5F3FC")
-        brand = tk.Frame(top_row, bg=pal["bg"])
-        brand.pack(side="left")
-        brand_title = self._label(brand, "ARGUS REACH", self.font_section, background="bg")
-        brand_title.pack(anchor="w")
-        brand_subtitle = self._label(brand, "Assistive communication", self.font_small, tone="muted", background="bg")
-        brand_subtitle.pack(anchor="w")
-        self.status_canvas = tk.Canvas(top_row, width=220, height=30, bg=pal["bg"], highlightthickness=0)
-        self.status_canvas.pack(side="right")
-        self._status_dot = self.status_canvas.create_oval(0, 0, 0, 0, outline="")
-        self._status_text = self.status_canvas.create_text(214, 15, anchor="e", font=self.font_small)
+        top_row.pack_propagate(False)
 
-        nav_holder = tk.Frame(self.header, bg=pal["bg"])
-        nav_holder.pack(fill="x", pady=(13, 23))
+        brand = tk.Frame(top_row, bg=pal["surface"])
+        brand.pack(side="left", pady=12)
+        if self._logo_photo is not None:
+            logo_wrap = tk.Frame(brand, bg="#050505", padx=4, pady=3)
+            logo_wrap.pack(side="left")
+            tk.Label(logo_wrap, image=self._logo_photo, bg="#050505", bd=0).pack()
+            self._brand_logo_wrap = logo_wrap
+        else:
+            badge = tk.Canvas(brand, width=44, height=44, bg=pal["surface"], highlightthickness=0)
+            badge.pack(side="left", padx=(0, 8))
+            _draw_rounded_rect(badge, 1, 1, 43, 43, radius=10, fill="#141418", outline="", width=0)
+            _draw_vector_icon(badge, "EYE_BADGE", 22, 22, 11, pal["lime"])
+            tk.Label(brand, text="ARGUS", font=self.font_section, bg=pal["surface"], fg=pal["text"]).pack(side="left")
+            self._brand_logo_wrap = badge
+
+        nav_holder = tk.Frame(top_row, bg=pal["surface"])
+        nav_holder.pack(side="left", fill="y", padx=(24, 12))
         for i, section in enumerate(SECTIONS):
-            nav_holder.columnconfigure(i, weight=1, uniform="nav")
-            nc = tk.Canvas(nav_holder, height=67, bg=pal["bg"], highlightthickness=0, cursor="hand2", takefocus=True)
-            nc.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 2, 0 if i == 3 else 2))
+            nc = tk.Canvas(nav_holder, width=102, height=74, bg=pal["surface"], highlightthickness=0, cursor="hand2", takefocus=True)
+            nc.pack(side="left", padx=2, fill="y")
             for event in ("<Configure>", "<FocusIn>", "<FocusOut>"):
                 nc.bind(event, lambda _e: self._draw_nav_cards())
             for event in ("<Button-1>", "<Return>", "<space>"):
                 nc.bind(event, lambda _e, sec=section: self.select_section(sec))
             self.nav_canvases[section] = nc
-        self._separator = tk.Frame(self.header, bg=pal["card_border"], height=1)
-        self._separator.pack(fill="x")
+
+        self.status_canvas = tk.Canvas(top_row, width=260, height=34, bg=pal["surface"], highlightthickness=0)
+        self.status_canvas.pack(side="right", pady=18)
+        self._status_pill_bg = _draw_rounded_rect(self.status_canvas, 2, 2, 258, 32, radius=8, fill=pal["status_bg"], outline="", width=0)
+        self._status_dot = self.status_canvas.create_oval(0, 0, 0, 0, outline="")
+        self._status_text = self.status_canvas.create_text(244, 17, anchor="e", font=self.font_small)
+
+        self._separator = tk.Frame(self.root, bg=pal["card_border"], height=1)
+        self._separator.pack(fill="x", side="top")
         self.estop_banner = tk.Label(self.root, font=self.font_sub, fg="#FFFFFF", pady=5)
-        self.footer = tk.Frame(self.root, bg=pal["bg"], padx=8, pady=5)
+        self.footer = tk.Frame(self.root, bg=pal["bg"], padx=26, pady=8)
         self.footer.pack(fill="x", side="bottom")
         self.footer_lbl = self._label(self.footer, "", self.font_small, tone="muted", background="bg")
         self.footer_lbl.pack(side="left")
         self.footer_right_lbl = self._label(self.footer, "", self.font_small, tone="muted", background="bg")
         self.footer_right_lbl.pack(side="right")
-        self.body = tk.Frame(self.root, bg=pal["bg"], padx=8)
+        self.body = tk.Frame(self.root, bg=pal["bg"], padx=26, pady=10)
         self.body.pack(fill="both", expand=True)
-        self._shell_backgrounds = (top_row, badge, brand, nav_holder)
-        self._shell_labels = (brand_title, brand_subtitle, self.footer_lbl, self.footer_right_lbl)
+        self._shell_backgrounds = (top_row, brand, nav_holder)
+        self._shell_labels = (self.footer_lbl, self.footer_right_lbl)
 
     def _draw_nav_cards(self) -> None:
         pal = self._palette()
@@ -393,14 +530,17 @@ class ArgusDesktopApp:
             w, h = c.winfo_width(), c.winfo_height()
             if w < 2 or h < 2:
                 continue
-            c.configure(bg=pal["bg"])
+            c.configure(bg=pal["surface"])
             c.delete("all")
             active = section == self.app.active_section
-            _draw_rounded_rect(c, 1, 1, w - 1, h - 1, radius=15,
-                               fill=pal["nav_active"] if active else pal["nav"],
-                               outline=pal["accent_bright"] if focused is c else "", width=1)
-            _draw_vector_icon(c, section, w / 2, 20, 10, pal["accent_bright"] if active else pal["muted"])
-            c.create_text(w / 2, 47, text=section.title(), fill=pal["text"], font=self.font_sub)
+            fill_c = pal["nav_active"] if active else pal["surface"]
+            c.create_rectangle(0, 0, w, h, fill=fill_c, outline="")
+            if active:
+                c.create_rectangle(0, h - 4, w, h, fill=pal["accent"], outline="")
+            if focused is c:
+                c.create_rectangle(2, 2, w - 2, h - 6, outline=pal["accent"], width=2)
+            c.create_text(w / 2, h / 2, text=section.title(), fill=pal["accent"] if active else pal["text"],
+                          font=(self.ui_font_family, 14, "bold" if active else "normal"))
 
     def _bind_keys(self) -> None:
         for idx, sec in enumerate(SECTIONS, 1):
@@ -508,42 +648,54 @@ class ArgusDesktopApp:
         pal = self._palette()
         section = self.app.active_section
         gs = self._latest_gaze_state
+        pill_bg = pal["status_bg"]
         if self._has_critical_error():
-            status, color = "Camera unavailable", pal["danger"]
+            status, color, pill_bg = "Camera unavailable", pal["danger"], pal["urgent_bg"]
         elif section == "DRIVE":
             active = self._camera_status_text == "CAMERA ACTIVE" and bool(
                 self.app.last_hand_pred and self.app.last_hand_pred.hand_detected
             )
             status = "Hand tracking active" if active else "Hand tracking standby"
-            color = pal["success"] if active else pal["muted"]
+            color = pal["status_fg"] if active else pal["muted"]
         elif section != "ASK":
             status, color = "Eye tracking standby", pal["muted"]
         elif self.rest_eyes_paused:
             status, color = "Eyes resting", pal["warn"]
+        elif self._previewing():
+            status, color = "UI preview · simulation only", pal["status_fg"]
         else:
             status, color = {
-                "ACTIVE": ("Tracking active", pal["success"]),
+                "ACTIVE": ("Camera active", pal["status_fg"]),
                 "CALIBRATING": ("Calibrating", pal["accent_bright"]),
             }.get(gs.tracking_state, ("Tracking standby", pal["muted"]))
-        signature = (status, color, pal["bg"])
+        signature = (status, color, pill_bg, pal["surface"])
         if signature != self._status_signature:
             self._status_signature = signature
-            self.status_canvas.configure(bg=pal["bg"])
+            self.status_canvas.configure(bg=pal["surface"])
+            tw = self.font_small.measure(status) + 34
+            x1 = max(2, 256 - tw)
+            self.status_canvas.delete(self._status_pill_bg)
+            self._status_pill_bg = _draw_rounded_rect(self.status_canvas, x1, 2, 258, 32, radius=8, fill=pill_bg, outline="", width=0)
+            self.status_canvas.tag_lower(self._status_pill_bg)
             self.status_canvas.itemconfigure(self._status_dot, fill=color)
-            x = 214 - self.font_small.measure(status)
-            self.status_canvas.coords(self._status_dot, x - 16, 10, x - 6, 20)
+            self.status_canvas.coords(self._status_dot, x1 + 11, 13, x1 + 19, 21)
             self.status_canvas.itemconfigure(self._status_text, text=status, fill=color)
 
         if section == "ASK":
             per_page = self._cards_per_page()
             total = len(ASK_SIX_PAGES) if per_page == 4 else len(ASK_HORIZONTAL_ITEMS)
             category = ASK_PAGE_GROUPS[self.ask_page % total][0] if per_page == 4 else "Horizontal"
-            left = self.app.ask_feedback or f"{category} · Page {self.ask_page % total + 1} of {total}"
+            left = f"Hold {self.app.settings.dwell_seconds:.1f} s  ·  {category} · Page {self.ask_page % total + 1} of {total}  ·  {self._interaction_mode()}"
+            if self.app.ask_feedback:
+                left = f"{self.app.ask_feedback}  ·  {left}"
             if self._pending_dispatch:
                 left = f"Sending {self._pending_dispatch[0]} to Care…"
-            right = self._interaction_mode()
+            right = (
+                "Simple mode" if getattr(self.app.settings, "simple_mode", False)
+                else f"Space pause  ·  C calibrate  ·  F filter ({self.app.settings.filter_profile})"
+            )
             if self.app.demo_mode and not self._previewing():
-                right += " · Demo mode"
+                right = f"{right}  ·  Demo mode"
         else:
             t = self.app.telemetry
             left = f"FPS: {t.fps:.1f}   ·   RAM: {t.ram_mb:.1f} MB"
@@ -555,7 +707,7 @@ class ArgusDesktopApp:
                 widget.configure(text=value)
 
         if self.app.estop_latched and section != "DRIVE":
-            self.estop_banner.configure(text="EMERGENCY STOP LATCHED  ·  Reset in Drive [R]", bg="#701F30")
+            self.estop_banner.configure(text="EMERGENCY STOP LATCHED  ·  Reset in Drive [R]", bg=pal["danger"])
             if not self.estop_banner.winfo_manager():
                 self.estop_banner.pack(fill="x", before=self.body)
         elif self.estop_banner.winfo_manager():
@@ -564,11 +716,15 @@ class ArgusDesktopApp:
     def render_current_section(self) -> None:
         pal = self._palette()
         self.root.configure(bg=pal["bg"])
-        for widget in (self.header, self.body, self.footer, *self._shell_backgrounds):
-            widget.configure(bg=pal["bg"])
+        self.header.configure(bg=pal["surface"])
+        self.body.configure(bg=pal["bg"])
+        self.footer.configure(bg=pal["bg"])
+        for widget in self._shell_backgrounds:
+            widget.configure(bg=pal["surface"])
         self._separator.configure(bg=pal["card_border"])
-        for widget, fg in zip(self._shell_labels, (pal["text"], pal["muted"], pal["muted"], pal["muted"])):
-            widget.configure(bg=pal["bg"], fg=fg)
+        for widget in self._shell_labels:
+            widget.configure(bg=pal["bg"], fg=pal["muted"])
+        self._status_signature = None
         self._draw_nav_cards()
         self._ask_geometry = None
         self._clear_body()
@@ -586,19 +742,29 @@ class ArgusDesktopApp:
     def _render_ask_canvas_host(self) -> None:
         pal = self._palette()
         self._ask_header = tk.Frame(self.body, bg=pal["bg"])
-        self._ask_header.pack(fill="x", pady=(6, 12))
+        self._ask_header.pack(fill="x", pady=(4, 10))
         copy = tk.Frame(self._ask_header, bg=pal["bg"])
         copy.pack(side="left")
-        self._label(copy, "What do you need?", self.font_section, background="bg").pack(anchor="w")
-        self._ask_hint = self._label(copy, "", self.font_sub, tone="muted", background="bg")
-        self._ask_hint.pack(anchor="w", pady=(4, 0))
+        self._ask_category_lbl = self._label(copy, "Essential Needs", self.font_title, background="bg")
+        self._ask_category_lbl.pack(anchor="w")
+        status_wrap = tk.Frame(copy, bg=pal["status_bg"], padx=10, pady=4)
+        status_wrap.pack(anchor="w", pady=(4, 0))
+        self._ask_hint = tk.Label(status_wrap, text="", font=self.font_small, bg=pal["status_bg"], fg=pal["status_fg"])
+        self._ask_hint.pack()
+
+        right_col = tk.Frame(self._ask_header, bg=pal["bg"])
+        right_col.pack(side="right")
+        self._page_seg_canvas = tk.Canvas(right_col, width=220, height=22, bg=pal["bg"], highlightthickness=0)
+        self._page_seg_canvas.pack(anchor="e", pady=(0, 6))
+        btn_row = tk.Frame(right_col, bg=pal["bg"])
+        btn_row.pack(anchor="e")
         for label, command, width in (
-            ("Resume" if self.rest_eyes_paused else "Rest Eyes", self._toggle_rest_eyes, 90),
-            ("Calibrate", lambda: self.start_calibration("full_16"), 85),
-            ("Use live mode" if self._previewing() else "4-card preview", self._toggle_mouse_preview, 124),
+            ("Resume" if self.rest_eyes_paused else "Rest Eyes", self._toggle_rest_eyes, 96),
+            ("Calibrate [C]", lambda: self.start_calibration("full_16"), 110),
+            ("Use live mode" if self._previewing() else "4-card preview", self._toggle_mouse_preview, 126),
         ):
-            button = self._button(self._ask_header, label, command, width=width)
-            button.pack(side="right", padx=(8, 0))
+            button = self._button(btn_row, label, command, width=width)
+            button.pack(side="left", padx=(6, 0))
             if command == self._toggle_mouse_preview:
                 self._preview_button = button
 
@@ -714,6 +880,27 @@ class ArgusDesktopApp:
             self._build_ask_items(c, w, h, calibrating)
         self._update_ask_items(c, w, h, calibration if calibrating else None)
 
+    def _update_page_segments(self, category: str, page_idx: int, total: int) -> None:
+        pal = self._palette()
+        if hasattr(self, "_ask_category_lbl") and self._ask_category_lbl.winfo_exists():
+            if self._ask_category_lbl.cget("text") != category:
+                self._ask_category_lbl.configure(text=category)
+        pc = getattr(self, "_page_seg_canvas", None)
+        if pc is None or not pc.winfo_exists():
+            return
+        pc.configure(bg=pal["bg"])
+        pc.delete("all")
+        segs = min(total, 6)
+        cur_seg = page_idx % segs
+        w = 220
+        txt = f"{page_idx + 1} of {total}"
+        pc.create_text(w - 2, 11, text=txt, anchor="e", fill=pal["muted"], font=self.font_small)
+        start_x = w - 58 - segs * 24
+        for s_i in range(segs):
+            sx1 = start_x + s_i * 24
+            pc.create_rectangle(sx1, 8, sx1 + 19, 13, fill=pal["accent"] if s_i == cur_seg else pal["card_border"], outline="")
+        self._refresh_footer()
+
     def _build_ask_items(self, c: tk.Canvas, w: int, h: int, calibrating: bool) -> None:
         c.delete("all")
         self._cards.clear()
@@ -725,8 +912,9 @@ class ArgusDesktopApp:
         self._countdown = None
         pal = self._palette()
         self._cursor = (
-            c.create_oval(0, 0, 0, 0, outline=pal["accent_bright"], width=2, state="hidden"),
-            c.create_oval(0, 0, 0, 0, fill=pal["text"], outline="", state="hidden"),
+            c.create_oval(0, 0, 0, 0, outline="#145E58", width=3, state="hidden"),
+            c.create_arc(0, 0, 0, 0, start=90, extent=0, style=tk.ARC, outline=pal["lime"], width=5, state="hidden"),
+            c.create_oval(0, 0, 0, 0, fill=pal["accent"], outline="#FFFFFF", width=1, state="hidden"),
         )
         self._cal_items = ()
         if calibrating:
@@ -737,30 +925,38 @@ class ArgusDesktopApp:
                 c.create_oval(0, 0, 0, 0, fill=pal["text"], outline=""),
             )
         elif self.rest_eyes_paused:
-            c.create_text(w / 2, h * .42, text="Eyes resting", fill=pal["text"], font=self.font_title)
-            c.create_text(w / 2, h * .52, text="Click to resume or press Enter", fill=pal["muted"], font=self.font_sub)
+            _draw_rounded_rect(c, w * .18, h * .24, w * .82, h * .76, radius=20, fill=pal["card"], outline=pal["warn"], width=2)
+            c.create_text(w / 2, h * .44, text="Eyes resting · Paused", fill=pal["text"], font=self.font_title)
+            c.create_text(w / 2, h * .56, text="Click anywhere or press Space / Rest Eyes to resume", fill=pal["muted"], font=self.font_sub)
         elif self.confirmation_target:
             self._build_confirmation(c, w, h)
         else:
             preview = self._previewing()
             self._preview_button.itemconfigure("caption", text="Use live mode" if preview else "4-card preview")
-            self._ask_hint.configure(text="Choose an option with the mouse or keyboard." if preview or not self._gaze_layout()
-                                     else "Look at an option to select it.")
-            gap = 10
-            half = (w - gap) / 2
+            dwell_s = self.app.settings.dwell_seconds
+            self._ask_hint.configure(
+                text=("Ready · UI preview, click or keyboard to select" if preview or not self._gaze_layout()
+                      else f"Ready · Dwell on an option for {dwell_s:.1f}s, then confirm")
+            )
+            gap = 14
+            half = (w - gap - 4) / 2
             if self._cards_per_page() == 4:
-                height = (h - gap - 2) / 2
-                labels = ASK_SIX_PAGES[self.ask_page % len(ASK_SIX_PAGES)]
+                p_idx = self.ask_page % len(ASK_SIX_PAGES)
+                self._update_page_segments(ASK_PAGE_GROUPS[p_idx][0], p_idx, len(ASK_SIX_PAGES))
+                height = (h - gap - 4) / 2
+                labels = ASK_SIX_PAGES[p_idx]
                 for i, label in enumerate(labels):
                     row, col = divmod(i, 2)
-                    x, y = 1 + col * (half + gap), 1 + row * (height + gap)
-                    self._build_card(c, label, (x, y, x + half - 2, y + height), w, h)
+                    x, y = 2 + col * (half + gap), 2 + row * (height + gap)
+                    self._build_card(c, label, (x, y, x + half, y + height), w, h, key_num=i + 1)
             else:
-                label = ASK_HORIZONTAL_ITEMS[self.ask_page % len(ASK_HORIZONTAL_ITEMS)]
-                height = min(224, h - 4)
+                p_idx = self.ask_page % len(ASK_HORIZONTAL_ITEMS)
+                self._update_page_segments("Horizontal Mode", p_idx, len(ASK_HORIZONTAL_ITEMS))
+                label = ASK_HORIZONTAL_ITEMS[p_idx]
+                height = min(round(h * 0.78), 320)
                 y = (h - height) / 2
-                for x, name in ((1, label), (half + gap + 1, "Next")):
-                    self._build_card(c, name, (x, y, x + half - 2, y + height), w, h)
+                for k_i, (x, name) in enumerate(((2, label), (half + gap + 2, "Next")), 1):
+                    self._build_card(c, name, (x, y, x + half, y + height), w, h, key_num=k_i)
         targets = tuple(self._card_bounds_norm) if self._gaze_layout() and not self._previewing() else ()
         if self.confirmation_target:
             # Confirmation accepts a horizontal choice for either calibration mode.
@@ -772,58 +968,131 @@ class ArgusDesktopApp:
     def _build_confirmation(self, c: tk.Canvas, w: int, h: int) -> None:
         pal = self._palette()
         label = self.confirmation_target
-        panel_h = min(h - 4, 500)
-        y = (h - panel_h) / 2
-        cy = y + panel_h * .14
-        c.create_oval(w / 2 - 38, cy - 38, w / 2 + 38, cy + 38, fill=pal["card_active"], outline="")
-        _draw_vector_icon(c, label, w / 2, cy, 20, pal["accent_bright"])
         en, hi = CONFIRMATION_QUESTIONS[label]
-        c.create_text(w / 2, y + panel_h * .28, text=en, fill=pal["text"], font=self.font_title)
-        self._draw_hindi(c, w / 2, y + panel_h * .366, hi, pal["text"])
-        c.create_text(w / 2, y + panel_h * .44, text=("Choose Confirm or Cancel" if self._previewing() or not self._gaze_layout()
-                                                     else "Look at Confirm or Cancel"), fill=pal["muted"], font=self.font_sub)
-        for x1, x2, name in ((1, w / 2 - 7, "Confirm"), (w / 2 + 7, w - 1, "Cancel")):
-            self._build_card(c, name, (x1, y + panel_h * .525, x2, y + panel_h * .885), w, h)
-        self._countdown = c.create_text(w / 2, y + panel_h * .945, fill=pal["muted"], font=self.font_sub)
+        top_h = min(h * 0.24, 130)
+        c.create_text(w / 2, top_h * 0.28, text=en, fill=pal["text"], font=self.font_title)
+        self._draw_hindi(c, w / 2, top_h * 0.62, hi, pal["muted"])
+        c.create_text(w / 2, top_h * 0.90,
+                      text="Look away briefly, then hold LEFT to Confirm or RIGHT to Cancel",
+                      fill=pal["accent"], font=self.font_sub)
 
-    def _build_card(self, c: tk.Canvas, label: str, box: Tuple[float, float, float, float], w: int, h: int) -> None:
+        y1, y2 = top_h + 10, h - 38
+        gap = 18
+        card_w = (w - gap - 8) / 2
+        self._build_confirmation_card(c, "Confirm", label, (4, y1, 4 + card_w, y2), w, h, key_num=1)
+        self._build_confirmation_card(c, "Cancel", label, (4 + card_w + gap, y1, w - 4, y2), w, h, key_num=2)
+        self._countdown = c.create_text(w / 2, h - 18, fill=pal["muted"], font=self.font_sub)
+
+    def _build_confirmation_card(
+        self, c: tk.Canvas, role: str, req_label: str, box: Tuple[float, float, float, float],
+        w: int, h: int, *, key_num: int,
+    ) -> None:
         pal = self._palette()
         x1, y1, x2, y2 = box
-        height = y2 - y1
         cx = (x1 + x2) / 2
-        confirming = label in ("Confirm", "Cancel")
-        accent = pal["success"] if label == "Confirm" else pal["danger"] if confirming else pal["accent_bright"]
+        ch = y2 - y1
+        is_confirm = role == "Confirm"
+        fill = pal["confirm_bg"] if is_confirm else pal["cancel_bg"]
+        border = pal["confirm_accent"] if is_confirm else pal["cancel_accent"]
+        fg = "#FFFFFF" if is_confirm else ("#732B2B" if self.theme_name == "light" else "#F8FAFC")
+        sub_fg = "#D1FAE5" if is_confirm else pal["hindi"]
+        shape = _draw_rounded_rect(c, x1, y1, x2, y2, radius=18, fill=fill, outline=border, width=2)
+
+        # Show request photo cleanly in upper Confirm card (or large Check/Cross circle)
+        photo = self._get_card_photo(req_label, max(120, round((x2 - x1) * 0.56)), max(70, round(ch * 0.30)), fill) if is_confirm else None
+        if photo is not None:
+            c.create_image(cx, y1 + ch * 0.23, image=photo)
+        else:
+            c.create_oval(cx - 34, y1 + ch * 0.22 - 34, cx + 34, y1 + ch * 0.22 + 34, fill="#FFFFFF", outline="")
+            _draw_vector_icon(c, role, cx, y1 + ch * 0.22, 18, "#0C6B68" if is_confirm else "#B92525")
+
+        if is_confirm:
+            c.create_text(cx, y1 + ch * 0.48, text="CONFIRM REQUEST", fill=pal["lime"], font=(self.ui_font_family, 12, "bold"))
+            c.create_text(cx, y1 + ch * 0.59, text=req_label, fill=fg, font=self.font_title)
+            self._draw_hindi(c, cx, y1 + ch * 0.71, HINDI_ONLY_MAP.get(req_label, req_label), sub_fg)
+            _draw_rounded_rect(c, cx - 72, y1 + ch * 0.79, cx + 72, y1 + ch * 0.89, radius=14, fill="", outline="#FFFFFF", width=1)
+            c.create_text(cx, y1 + ch * 0.84, text="Hold to send", fill="#FFFFFF", font=self.font_small)
+        else:
+            c.create_text(cx, y1 + ch * 0.52, text="Cancel", fill=fg, font=self.font_title)
+            self._draw_hindi(c, cx, y1 + ch * 0.65, HINDI_ONLY_MAP["Cancel"], sub_fg)
+
+        # Keycap badge + progress strip
+        _draw_rounded_rect(c, x2 - 38, y2 - 38, x2 - 14, y2 - 14, radius=6, fill=pal["bg"], outline=pal["card_border"], width=1)
+        c.create_text(x2 - 26, y2 - 26, text=str(key_num), fill=pal["muted"], font=self.font_small)
+        bar_y = y2 - 18
+        track_col = "#1D4D42" if is_confirm else "#D6D1CD"
+        c.create_line(x1 + 28, bar_y, x2 - 52, bar_y, fill=track_col, width=6, capstyle=tk.ROUND)
+        prog_line = c.create_line(0, 0, 0, 0, fill=pal["lime"], width=6, capstyle=tk.ROUND, state="hidden")
+        ring_bg = c.create_oval(x2 - 56, y1 + 12, x2 - 16, y1 + 52, outline="#145E58", fill=fill, width=2, state="hidden")
+        ring_arc = c.create_arc(x2 - 54, y1 + 14, x2 - 18, y1 + 50, start=90, extent=0, style=tk.ARC, outline=pal["lime"], width=5, state="hidden")
+        self._cards[role] = (shape, (), prog_line, (x1 + 28, bar_y, x2 - 52), fill, border, fg, border, (ring_bg, ring_arc))
+        self._card_bounds_norm.append(StickyTargetRect(role, x1 / w, y1 / h, x2 / w, y2 / h))
+
+    def _build_card(
+        self, c: tk.Canvas, label: str, box: Tuple[float, float, float, float], w: int, h: int, *, key_num: int = 1,
+    ) -> None:
+        pal = self._palette()
+        x1, y1, x2, y2 = box
+        cw = x2 - x1
+        ch = y2 - y1
+        cx = (x1 + x2) / 2
+        is_urgent = label in ("Pain", "Help")
         fill = pal["card"]
-        if confirming:
-            if self.theme_name == "light":
-                fill = "#DCFCE7" if label == "Confirm" else "#FFE4E6"
+        border = pal["danger"] if is_urgent else pal["card_border"]
+        accent = pal["lime"] if not is_urgent else pal["danger"]
+        shape = _draw_rounded_rect(c, x1, y1, x2, y2, radius=18, fill=fill, outline=border, width=2 if is_urgent else 1)
+
+        # Photographic image pane in top ~66% of card
+        img_pad = 6
+        img_h = max(48, round(ch * 0.64))
+        img_w = max(80, round(cw - 2 * img_pad))
+        photo = self._get_card_photo(label, img_w, img_h, pal["photo_bg"])
+        if photo is not None:
+            c.create_image(cx, y1 + img_pad + img_h / 2, image=photo)
+        else:
+            c.create_rectangle(x1 + img_pad, y1 + img_pad, x2 - img_pad, y1 + img_pad + img_h, fill=pal["photo_bg"], outline="")
+            _draw_vector_icon(c, label, cx, y1 + img_pad + img_h / 2, min(24, img_h * 0.25), pal["accent"])
+
+        if is_urgent:
+            _draw_rounded_rect(c, x1 + 14, y1 + 12, x1 + 92, y1 + 36, radius=6, fill=pal["urgent_bg"], outline="", width=0)
+            c.create_text(x1 + 53, y1 + 24, text="● Priority", fill=pal["urgent_fg"], font=(self.ui_font_family, 11, "bold"))
+
+        # English & Hindi labels cleanly placed in lower white band
+        label_top = y1 + img_pad + img_h + 6
+        label_h = max(40, y2 - label_top)
+        lang = self.app.settings.language
+        if lang != "hi":
+            c.create_text(x1 + 20, label_top + label_h * 0.36, anchor="w", text=label, fill=pal["text"], font=self.font_card)
+        if lang != "en" and not getattr(self.app.settings, "simple_mode", False):
+            hy = label_top + label_h * (0.42 if lang == "hi" else 0.72)
+            # Draw left-aligned Hindi cleanly
+            if self._hindi_face is not None:
+                key_h = (HINDI_ONLY_MAP[label], pal["hindi"])
+                if key_h not in self._hindi_bitmaps:
+                    left, top, right, bottom = self._hindi_face.getbbox(key_h[0], language="hi")
+                    bitmap = Image.new("RGBA", (right - left + 4, bottom - top + 4))
+                    ImageDraw.Draw(bitmap).text((2 - left, 2 - top), key_h[0], fill=pal["hindi"], font=self._hindi_face, language="hi")
+                    self._hindi_bitmaps[key_h] = ImageTk.PhotoImage(bitmap, master=self.root)
+                c.create_image(x1 + 20, hy, anchor="w", image=self._hindi_bitmaps[key_h])
             else:
-                fill = "#10372D" if label == "Confirm" else "#361E28"
-        border = accent if confirming else pal["card_border"]
-        icon_color = accent if confirming else pal["muted"]
-        shape = _draw_rounded_rect(c, *box, radius=24, fill=fill, outline=border, width=1)
-        before_icon = c.find_all()[-1]
-        _draw_vector_icon(c, label, cx, y1 + min(height * .22, 55), min(20, height * .125), icon_color)
-        icons = tuple(
-            (item, option)
-            for item in c.find_all() if item > before_icon
-            for option in ("fill", "outline") if option in c.itemconfigure(item) and c.itemcget(item, option) == icon_color
-        )
-        if self.app.settings.language != "hi" or confirming:
-            c.create_text(cx, y1 + height * .48, text=label, fill=pal["text"], font=self.font_card)
-        if self.app.settings.language != "en" or confirming:
-            hindi_y = y1 + height * (.48 if self.app.settings.language == "hi" and not confirming else .715)
-            self._draw_hindi(c, cx, hindi_y, HINDI_ONLY_MAP[label], pal["hindi"])
-        pad = 22 if confirming else min(40, (x2 - x1) * .10)
-        track = "#255346" if label == "Confirm" else "#59303B" if confirming else "#293C4D"
-        bar = (x1 + pad, y2 - min(23, height * .12), x2 - pad)
-        c.create_line(bar[0], bar[1], bar[2], bar[1], fill=track, width=6, capstyle=tk.ROUND)
-        progress = c.create_line(0, 0, 0, 0, fill=accent, width=6, capstyle=tk.ROUND, state="hidden")
-        self._cards[label] = (shape, icons, progress, bar, fill, border, icon_color, accent)
+                c.create_text(x1 + 20, hy, anchor="w", text=HINDI_ONLY_MAP[label], fill=pal["hindi"], font=self.font_hindi)
+
+        # Subtle keyboard shortcut badge on bottom right
+        _draw_rounded_rect(c, x2 - 38, y1 + label_top - y1 + label_h * 0.32, x2 - 14, y1 + label_top - y1 + label_h * 0.72, radius=5, fill=pal["bg"], outline=pal["card_border"], width=1)
+        c.create_text(x2 - 26, label_top + label_h * 0.52, text=str(key_num), fill=pal["muted"], font=self.font_small)
+
+        # Top-right circular dwell badge + bottom bar
+        ring_bg = c.create_oval(x2 - 56, y1 + 12, x2 - 16, y1 + 52, outline="#145E58", fill=pal["surface"], width=2, state="hidden")
+        ring_arc = c.create_arc(x2 - 54, y1 + 14, x2 - 18, y1 + 50, start=90, extent=0, style=tk.ARC, outline=pal["lime"], width=5, state="hidden")
+        bar = (x1 + 20, y2 - 8, x2 - 50)
+        prog_line = c.create_line(0, 0, 0, 0, fill=pal["accent"], width=5, capstyle=tk.ROUND, state="hidden")
+
+        self._cards[label] = (shape, (), prog_line, bar, fill, border, pal["muted"], pal["accent"], (ring_bg, ring_arc))
         self._card_bounds_norm.append(StickyTargetRect(label, x1 / w, y1 / h, x2 / w, y2 / h))
 
     def _update_ask_items(self, c: tk.Canvas, w: int, h: int, calibration: Any) -> None:
         gs = self._latest_gaze_state
+        pal = self._palette()
         if calibration:
             title, hint, ring, center = self._cal_items
             status = (calibration.mode, calibration.stage, calibration.target_index, calibration.target_xy,
@@ -835,25 +1104,28 @@ class ArgusDesktopApp:
                 c.itemconfigure(title, text=f"Eye calibration · {calibration.stage} {calibration.target_index + 1}/{calibration.total_targets}")
                 c.itemconfigure(hint, text=f"{calibration.status_text}  ·  {calibration.samples_collected}/{calibration.samples_needed} samples  ·  Esc to cancel")
                 c.coords(ring, x - 26, y - 26, x + 26, y + 26)
-                c.itemconfigure(ring, outline=self._palette()["accent_bright"] if calibration.sampling else self._palette()["warn"])
+                c.itemconfigure(ring, outline=pal["accent"] if calibration.sampling else pal["warn"])
                 c.coords(center, x - 8, y - 8, x + 8, y + 8)
             return
         gaze_enabled = bool(self._gaze_layout()) and not self._previewing()
         focused = (gs.active_target if gaze_enabled else None) or self._keyboard_card
-        for label, (shape, icons, progress, (x1, y, x2), fill, border, icon, accent) in self._cards.items():
+        for label, (shape, _icons, progress, (x1, y, x2), fill, border, _icon, accent, (ring_bg, ring_arc)) in self._cards.items():
             active = focused == label
-            if self._card_focus is None or label in (focused, self._card_focus):
-                if focused != self._card_focus or self._card_focus is None:
-                    c.itemconfigure(shape, fill=self._palette()["card_active"] if active and not self.confirmation_target else fill,
-                                    outline=accent if active else border, width=2 if active else 1)
-                    for item, option in icons:
-                        c.itemconfigure(item, {option: accent if active else icon})
+            if self._card_focus is None or focused != self._card_focus:
+                c.itemconfigure(
+                    shape,
+                    fill=pal["card_active"] if active and not self.confirmation_target else fill,
+                    outline=accent if active else border,
+                    width=3 if active else (2 if label in ("Pain", "Help") else 1),
+                )
             amount = round(gs.dwell_progress, 2) if gaze_enabled and gs.active_target == label else 0.0
-            previous = self._card_progress
-            if previous is None or previous != (gs.active_target, round(gs.dwell_progress, 2)):
+            if self._card_progress is None or self._card_progress != (gs.active_target, round(gs.dwell_progress, 2)):
                 c.itemconfigure(progress, state="normal" if amount else "hidden")
+                c.itemconfigure(ring_bg, state="normal" if amount else "hidden")
+                c.itemconfigure(ring_arc, state="normal" if amount else "hidden")
                 if amount:
                     c.coords(progress, x1, y, x1 + (x2 - x1) * amount, y)
+                    c.itemconfigure(ring_arc, extent=-359.0 * min(1.0, amount))
         self._card_focus = focused or ""
         self._card_progress = (gs.active_target, round(gs.dwell_progress, 2))
         if self._countdown is not None:
@@ -862,14 +1134,22 @@ class ArgusDesktopApp:
             if c.itemcget(self._countdown, "text") != value:
                 c.itemconfigure(self._countdown, text=value)
         xy = gs.visual_xy or gs.filtered_xy
-        visible = xy if gaze_enabled and self._cards and gs.tracking_state == "ACTIVE" and not self.app.settings.minimal_cursor else None
-        if visible != self._cursor_xy:
-            self._cursor_xy = visible
-            for item, radius in zip(self._cursor, (10, 3)):
-                if visible:
-                    x, y = visible[0] * w, visible[1] * h
-                    c.coords(item, x - radius, y - radius, x + radius, y + radius)
-                c.itemconfigure(item, state="normal" if visible else "hidden")
+        dwell_pct = round(gs.dwell_progress, 2) if gaze_enabled and gs.active_target else 0.0
+        cur_sig = (xy, dwell_pct) if gaze_enabled and self._cards and gs.tracking_state == "ACTIVE" and not self.app.settings.minimal_cursor else None
+        if cur_sig != self._cursor_xy:
+            self._cursor_xy = cur_sig
+            ring_out, ring_fill_arc, center_dot = self._cursor
+            if cur_sig and xy:
+                gx, gy = xy[0] * w, xy[1] * h
+                c.coords(ring_out, gx - 18, gy - 18, gx + 18, gy + 18)
+                c.coords(ring_fill_arc, gx - 16, gy - 16, gx + 16, gy + 16)
+                c.itemconfigure(ring_fill_arc, extent=-359.0 * dwell_pct if dwell_pct > 0 else 0, state="normal" if dwell_pct > 0 else "hidden")
+                c.coords(center_dot, gx - 4, gy - 4, gx + 4, gy + 4)
+                c.itemconfigure(ring_out, state="normal")
+                c.itemconfigure(center_dot, state="normal")
+            else:
+                for item in self._cursor:
+                    c.itemconfigure(item, state="hidden")
 
     def compute_card_rects(self) -> List[StickyTargetRect]:
         """Return the actual rendered Canvas bounds."""
@@ -991,14 +1271,17 @@ class ArgusDesktopApp:
         return tk.Label(parent, text=text, font=font, fg=pal[tone], bg=pal[background], anchor="w", justify="left")
 
     def _button(self, parent: tk.Misc, text: str, command: Callable[[], None], *,
-                width: int = 126, tone: str = "text", selected: bool = False, background: str = "bg") -> tk.Canvas:
+                width: int = 126, height: int = 38, tone: str = "text", selected: bool = False, background: str = "bg") -> tk.Canvas:
         pal = self._palette()
-        c = tk.Canvas(parent, width=width, height=38, bg=pal[background], highlightthickness=0,
+        c = tk.Canvas(parent, width=width, height=height, bg=pal[background], highlightthickness=0,
                       takefocus=True, cursor="hand2")
-        border = pal["danger"] if tone == "danger" else pal["card_border"]
-        fill = "#43212C" if tone == "danger" else pal["nav_active"] if selected else pal["nav"]
-        shape = _draw_rounded_rect(c, 1, 1, width - 1, 37, radius=10, fill=fill, outline=border, width=1)
-        c.create_text(width / 2, 19, text=text, font=self.font_small, fill=pal[tone], tags=("caption",))
+        border = pal["danger"] if tone == "danger" else (pal["accent"] if selected else pal["card_border"])
+        fill = pal["danger"] if tone == "danger" else (pal["accent"] if selected else pal["surface"])
+        fg = "#FFFFFF" if (tone == "danger" or (selected and self.theme_name == "light")) else (
+            "#0E1521" if (selected and self.theme_name == "high_contrast") else pal[tone]
+        )
+        shape = _draw_rounded_rect(c, 1, 1, width - 1, height - 1, radius=9, fill=fill, outline=border, width=1)
+        c.create_text(width / 2, height / 2, text=text, font=self.font_small, fill=fg, tags=("caption",))
         for key in ("<Button-1>", "<Return>", "<space>"):
             c.bind(key, lambda _e: (command(), "break")[1])
         c.bind("<FocusIn>", lambda _e: c.itemconfigure(shape, outline=pal["accent_bright"], width=2))
@@ -1011,60 +1294,102 @@ class ArgusDesktopApp:
                         highlightthickness=1, highlightbackground=pal["card_border"])
 
     def _section_heading(self, title: str, description: str) -> None:
-        self._label(self.body, title, self.font_section, background="bg").pack(anchor="w", pady=(4, 3))
-        self._label(self.body, description, self.font_sub, tone="muted", background="bg").pack(anchor="w", pady=(0, 10))
+        self._label(self.body, title, self.font_section, background="bg").pack(anchor="w", pady=(4, 2))
+        self._label(self.body, description, self.font_small, tone="muted", background="bg").pack(anchor="w", pady=(0, 8))
 
     def _render_drive_view(self) -> None:
         pal = self._palette()
-        self._section_heading("Drive", "SIMULATED mobility · Show one hand to the camera")
+        sim = self.app.simulator.snapshot()
+        strip = tk.Frame(self.body, bg=pal["bg"])
+        strip.pack(fill="x", pady=(2, 8))
+        self._drive_arm_pill = tk.Label(strip, font=self.font_small, padx=10, pady=4,
+                                        bg=pal["status_bg"], fg=pal["status_fg"])
+        self._drive_arm_pill.pack(side="left", padx=(0, 8))
+        tk.Label(strip, text="● Physical motor: STOP", font=self.font_small, padx=10, pady=4,
+                 bg=pal["card"], fg=pal["muted"], highlightthickness=1, highlightbackground=pal["card_border"]).pack(side="left", padx=(0, 8))
+        self._drive_collision_pill = tk.Label(strip, font=self.font_small, padx=10, pady=4,
+                                              bg=pal["status_bg"], fg=pal["status_fg"])
+        self._drive_collision_pill.pack(side="left")
+
         top = tk.Frame(self.body, bg=pal["bg"])
         top.pack(fill="both", expand=True)
-        top.columnconfigure(0, weight=3, uniform="drive")
-        top.columnconfigure(1, weight=2, uniform="drive")
+        top.columnconfigure(0, weight=5, uniform="drive")
+        top.columnconfigure(1, weight=3, uniform="drive")
         top.rowconfigure(0, weight=1)
-        camera = self._panel(top)
-        camera.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        self._label(camera, "Webcam preview", self.font_sub).pack(anchor="w")
-        self._drive_preview_label = tk.Canvas(camera, bg="#091321", highlightthickness=0, width=1, height=1)
-        self._drive_preview_label.pack(fill="both", expand=True, pady=(8, 8))
+
+        # Left Panel: Simulated arena with room obstacles, wheelchair trail & legend
+        arena_card = self._panel(top, padding=14)
+        arena_card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        arena_hdr = tk.Frame(arena_card, bg=pal["card"])
+        arena_hdr.pack(fill="x")
+        self._label(arena_hdr, "Simulated arena", self.font_section).pack(side="left")
+        self._drive_cmd_hdr = self._label(arena_hdr, "Accepted STOP · intent NONE", self.font_small, tone="muted")
+        self._drive_cmd_hdr.pack(side="right")
+        self._label(arena_card, "room course · single-hand & keyboard (SIMULATED)", self.font_small, tone="muted").pack(anchor="w", pady=(0, 6))
+
+        self._drive_sim_canvas = tk.Canvas(arena_card, bg="#FAFBF7" if self.theme_name == "light" else "#101720",
+                                           width=1, height=1, highlightthickness=1, highlightbackground=pal["card_border"])
+        self._drive_sim_canvas.pack(fill="both", expand=True)
+        self._drive_sim_canvas.bind("<Configure>", lambda _e: self._draw_drive_sim_canvas())
+
+        self._label(
+            arena_card,
+            "GESTURES:   Open Palm → STOP   |   Closed Fist → E-STOP   |   ↑ Forward   ↓ Back   ← Left   → Right   |   [K] Arm   [R] Reset",
+            self.font_small, tone="muted",
+        ).pack(anchor="w", pady=(8, 0))
+
+        # Right Panel: Speed/Distance metrics, webcam hand skeleton, Arm/Disarm, E-STOP, Reset
+        right_col = tk.Frame(top, bg=pal["bg"])
+        right_col.grid(row=0, column=1, sticky="nsew")
+
+        metrics_card = self._panel(right_col, padding=12)
+        metrics_card.pack(fill="x", pady=(0, 10))
+        mrow = tk.Frame(metrics_card, bg=pal["card"])
+        mrow.pack(fill="x")
+        mrow.columnconfigure(0, weight=1)
+        mrow.columnconfigure(1, weight=1)
+        self._label(mrow, "Speed (sim)", self.font_small, tone="muted").grid(row=0, column=0, sticky="w")
+        self._label(mrow, "Distance (sim)", self.font_small, tone="muted").grid(row=0, column=1, sticky="w")
+        self._drive_speed_lbl = self._label(mrow, f"{sim.linear_speed_mps:.2f} m/s", self.font_section)
+        self._drive_speed_lbl.grid(row=1, column=0, sticky="w")
+        self._drive_dist_lbl = self._label(mrow, f"{sim.distance_traveled_m:.1f} m", self.font_section)
+        self._drive_dist_lbl.grid(row=1, column=1, sticky="w")
+
+        cam_card = self._panel(right_col, padding=12)
+        cam_card.pack(fill="both", expand=True, pady=(0, 10))
+        self._drive_preview_label = tk.Canvas(cam_card, bg="#0E1521", highlightthickness=0, width=1, height=140)
+        self._drive_preview_label.pack(fill="both", expand=True, pady=(0, 6))
+        self._drive_preview_label.bind("<Configure>", lambda _e: self._update_drive_view())
         self._drive_image = self._drive_preview_label.create_image(0, 0)
-        self._drive_placeholder = self._drive_preview_label.create_text(0, 0, fill=pal["muted"], font=self.font_sub)
-        self._drive_details = self._label(camera, "", self.font_small)
+        self._drive_placeholder = self._drive_preview_label.create_text(0, 0, fill=pal["muted"], font=self.font_small)
+        self._drive_details = self._label(cam_card, "No hand detected", self.font_small)
         self._drive_details.pack(fill="x")
-        self._drive_metrics = self._label(camera, "", self.font_small, tone="muted")
-        self._drive_metrics.pack(fill="x", pady=(4, 0))
+        self._drive_metrics = self._label(cam_card, "", self.font_small, tone="muted")
+        self._drive_metrics.pack(fill="x")
         self._displayed_frame = None
         self._preview_size = (0, 0)
 
-        controls = self._panel(top)
-        controls.grid(row=0, column=1, sticky="nsew")
-        self._label(controls, "Virtual wheelchair", self.font_sub).pack(anchor="w")
-        self._drive_sim_canvas = tk.Canvas(controls, bg=pal["card"], width=1, height=1, highlightthickness=0)
-        self._drive_sim_canvas.pack(fill="both", expand=True)
-        self._drive_sim_canvas.bind("<Configure>", lambda _e: self._draw_drive_sim_canvas())
-        self._label(controls, "Gesture guide", self.font_sub).pack(anchor="w", pady=(4, 4))
-        self._label(
-            controls, "Point up / down        Forward / Reverse\n"
-                      "Point left / right       Left / Right\n"
-                      "Open palm                STOP\n"
-                      "Closed fist                Emergency STOP",
-            self.font_small, tone="muted",
-        ).pack(anchor="w")
-        row = tk.Frame(controls, bg=pal["card"])
-        row.pack(fill="x", pady=(12, 0))
-        self._drive_arm_button = self._button(row, "Disarm" if self._drive_armed else "Arm simulation",
-                                              self._toggle_drive_arm, width=108, background="card", selected=True)
-        self._drive_arm_button.pack(side="left")
-        self._button(row, "Emergency STOP", self._stop_drive, width=119, tone="danger",
-                     background="card").pack(side="left", padx=6)
-        self._button(row, "Reset E-STOP", self._reset_drive, width=91, background="card").pack(side="left")
+        ctrl_card = self._panel(right_col, padding=10)
+        ctrl_card.pack(fill="x")
+        self._drive_arm_button = self._button(
+            ctrl_card, "Disarm simulator [K]" if self._drive_armed else "Arm simulator [K]",
+            self._toggle_drive_arm, width=280, background="card", selected=self._drive_armed,
+        )
+        self._drive_arm_button.pack(fill="x", pady=(0, 6))
+        self._button(
+            ctrl_card, "EMERGENCY STOP  ·  Latching", self._stop_drive,
+            width=280, tone="danger", background="card",
+        ).pack(fill="x", pady=(0, 6))
+        self._button(
+            ctrl_card, "Reset to disarmed [R]", self._reset_drive,
+            width=280, background="card",
+        ).pack(fill="x")
         self._last_sim_state = None
         self._update_drive_view()
 
     def _toggle_drive_arm(self) -> None:
         if not self.app.estop_latched:
-            self.app.drive_command = type(self.app.drive_command).STOP
-            self._drive_armed = not self._drive_armed
+            self._drive_armed = self.app.set_drive_armed(not self._drive_armed)
             self.render_current_section()
 
     def _stop_drive(self) -> None:
@@ -1087,46 +1412,84 @@ class ArgusDesktopApp:
         if c is None or c.winfo_height() < 2:
             return
         w, h = c.winfo_width(), c.winfo_height()
+        sim = self.app.simulator.snapshot()
         cmd = self._virtual_movement()
-        signature = (cmd, self.app.estop_latched, self._drive_armed, w, h)
+        signature = (cmd, self.app.estop_latched, self._drive_armed, sim.x_m, sim.y_m, sim.theta_rad, sim.collision_reason, w, h, self.theme_name)
         if signature == self._last_sim_state:
             return
         self._last_sim_state = signature
         c.delete("all")
         pal = self._palette()
-        cx, cy = w / 2, max(29, (h - 35) / 2)
-        r = max(13, min(cy * .64, 46))
-        color = pal["danger"] if self.app.estop_latched else pal["success"] if cmd != "STOP" else pal["muted"]
-        for axis in ((cx - r * 1.6, cy, cx + r * 1.6, cy), (cx, cy - r * 1.42, cx, cy + r * 1.42)):
-            c.create_line(*axis, fill=pal["card_border"], width=2)
-        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=pal["nav"], outline=color, width=2)
-        dx, dy = {"FORWARD": (0, -1), "BACKWARD": (0, 1), "LEFT": (-1, 0), "RIGHT": (1, 0)}.get(cmd, (0, 0))
-        if dx or dy:
-            c.create_line(cx, cy, cx + dx * r * .8, cy + dy * r * .8, fill=color, width=4, arrow=tk.LAST)
-        else:
-            c.create_rectangle(cx - 5, cy - 5, cx + 5, cy + 5, outline="", fill=color)
-        movement = "STOP · E-STOP latched" if self.app.estop_latched else (
-            cmd if self._drive_armed else "STOP · Disarmed"
-        )
-        c.create_text(cx, h - 14, text=movement, fill=color, font=self.font_sub)
+        arena_w_m = self.app.simulator.config.arena_width_m
+        arena_h_m = self.app.simulator.config.arena_height_m
+        grid_col = "#E4E7DF" if self.theme_name == "light" else "#222E3C"
+        for gx in range(1, int(arena_w_m)):
+            px = (gx / arena_w_m) * w
+            c.create_line(px, 0, px, h, fill=grid_col, width=1)
+        for gy in range(1, int(arena_h_m) + 1):
+            py = (gy / arena_h_m) * h
+            c.create_line(0, py, w, py, fill=grid_col, width=1)
+
+        # Draw labeled furniture obstacles
+        for obs in self.app.simulator.obstacles:
+            ox1, oy1 = (obs.x_min / arena_w_m) * w, (obs.y_min / arena_h_m) * h
+            ox2, oy2 = (obs.x_max / arena_w_m) * w, (obs.y_max / arena_h_m) * h
+            hit = sim.collision_reason == f"obstacle:{obs.label}"
+            obs_fill = pal["urgent_bg"] if hit else ("#E5E8E1" if self.theme_name == "light" else "#263240")
+            obs_out = pal["danger"] if hit else ("#C6CDC0" if self.theme_name == "light" else "#3E4C5E")
+            _draw_rounded_rect(c, ox1, oy1, ox2, oy2, radius=8, fill=obs_fill, outline=obs_out, width=2 if hit else 1)
+            c.create_text((ox1 + ox2) / 2, (oy1 + oy2) / 2, text=obs.label.upper(), fill=pal["danger"] if hit else pal["muted"], font=self.font_small)
+
+        # Draw trajectory trail
+        if len(sim.trajectory) >= 2:
+            pts = []
+            for tx, ty in sim.trajectory:
+                pts.extend(((tx / arena_w_m) * w, (ty / arena_h_m) * h))
+            c.create_line(*pts, fill=pal["accent"], width=3, smooth=True)
+
+        # Draw virtual wheelchair icon at pose (x_m, y_m, theta_rad)
+        wx = (sim.x_m / arena_w_m) * w
+        wy = (sim.y_m / arena_h_m) * h
+        rad = max(12.0, (self.app.simulator.config.wheelchair_radius_m / arena_w_m) * w)
+        col = pal["danger"] if self.app.estop_latched else pal["accent"]
+        _draw_rounded_rect(c, wx - rad, wy - rad, wx + rad, wy + rad, radius=8, fill=col, outline="#FFFFFF", width=2)
+        hx = wx + math.cos(sim.theta_rad) * rad * 1.45
+        hy = wy + math.sin(sim.theta_rad) * rad * 1.45
+        c.create_line(wx, wy, hx, hy, fill=pal["lime"], width=3, arrow=tk.LAST)
+        tag = "E-STOP" if self.app.estop_latched else (cmd if self._drive_armed else "STOP")
+        c.create_text(wx, wy - rad - 10, text=tag, fill=col, font=(self.ui_font_family, 10, "bold"))
 
     def _update_drive_view(self) -> None:
         active = self._camera_status_text == "CAMERA ACTIVE"
+        self.app.step_simulator(camera_active=active)
+        sim = self.app.simulator.snapshot()
         frame, pred = self._drive_sample if active and self._drive_sample is not None else (None, None)
         if self.app.estop_latched and self._drive_armed:
             self._drive_armed = False
-            self._drive_arm_button.itemconfigure("caption", text="Arm simulation")
+            self._drive_arm_button.itemconfigure("caption", text="Arm simulator [K]")
+        pal = self._palette()
+        arm_txt = "● E-STOP LATCHED" if self.app.estop_latched else ("● ARMED" if self._drive_armed else "● DISARMED")
+        self._drive_arm_pill.configure(text=arm_txt, bg=pal["urgent_bg"] if self.app.estop_latched else pal["status_bg"],
+                                       fg=pal["danger"] if self.app.estop_latched else pal["status_fg"])
+        col_txt = f"Collision guard: {sim.collision_reason}" if sim.collision_prevented else "Collision guard clear"
+        self._drive_collision_pill.configure(text=col_txt, bg=pal["urgent_bg"] if sim.collision_prevented else pal["status_bg"],
+                                             fg=pal["danger"] if sim.collision_prevented else pal["status_fg"])
+        intent = pred.command_intent if (pred and pred.hand_detected) else "NONE"
+        self._drive_cmd_hdr.configure(text=f"Accepted {self._virtual_movement()}  ·  intent {intent}")
+        self._drive_speed_lbl.configure(text=f"{sim.linear_speed_mps:.2f} m/s")
+        self._drive_dist_lbl.configure(text=f"{sim.distance_traveled_m:.1f} m")
         self._draw_drive_sim_canvas()
+
         if not active or pred is None or not pred.hand_detected:
             gesture = "No hand detected"
         elif pred.rejected_reason == "multi_hand_ambiguity":
-            gesture = "Use only one hand"
+            gesture = "Use only one hand -> STOP"
         else:
-            gesture = f"{pred.stable_label.replace('_', ' ').capitalize()}  ·  {pred.handedness}  ·  {pred.confidence:.0%} confidence"
+            gesture = f"{pred.stable_label.replace('_', ' ').title()}  ·  {pred.handedness}  ·  {pred.confidence:.0%}"
         telemetry = self.app.telemetry
         for widget, value in (
-            (self._drive_details, f"Detected gesture   {gesture}"),
-            (self._drive_metrics, f"{telemetry.fps:.1f} FPS   ·   {telemetry.hand_latency_ms:.1f} ms inference"),
+            (self._drive_details, gesture),
+            (self._drive_metrics, f"{telemetry.fps:.1f} FPS  ·  {telemetry.hand_latency_ms:.1f} ms inference"),
         ):
             if widget.cget("text") != value:
                 widget.configure(text=value)
@@ -1186,30 +1549,35 @@ class ArgusDesktopApp:
     def _render_care_view(self) -> None:
         pal = self._palette()
         care = self.app.care_view
-        self._section_heading("Care", "Local caregiver dashboard")
+        self._section_heading("Care", "Local caregiver dashboard · Live requests, history & diagnostics")
         connection = self._panel(self.body)
         connection.pack(fill="x")
         self._label(connection, "Dashboard URL", self.font_small, tone="muted").pack(anchor="w")
-        self._label(connection, care.local_url or "Unavailable", self.font_section).pack(anchor="w", pady=(4, 6))
+        self._label(connection, care.local_url or "Unavailable", self.font_section).pack(anchor="w", pady=(4, 4))
         if care.lan_url:
             self._label(connection, f"LAN · {care.lan_url}", self.font_small, tone="muted").pack(anchor="w")
+        self._care_token_lbl = self._label(connection, f"Access token: {care.masked_token()}", self.font_small, tone="muted")
+        self._care_token_lbl.pack(anchor="w", pady=(0, 4))
         self._care_status = self._label(connection, "", self.font_small, tone="muted")
         self._care_status.pack(anchor="w")
         row = tk.Frame(connection, bg=pal["card"])
         row.pack(fill="x", pady=(9, 0))
-        self._button(row, "Open in Brave", self._open_care, width=121, selected=True, background="card").pack(side="left")
+        self._button(row, "Open in Brave", self._open_care, width=124, selected=True, background="card").pack(side="left")
         self._button(row, "Copy URL", lambda: self._copy_to_clipboard(self.app.copy_care_url(), "Dashboard URL copied."),
-                     width=90, background="card").pack(side="left", padx=8)
+                     width=92, background="card").pack(side="left", padx=8)
         if care.access_token:
-            self._button(row, "Copy sign-in token",
+            self._button(row, "Hide token" if care.token_visible else "Reveal token",
+                         lambda: (self.app.toggle_care_token_visibility(), self.render_current_section()),
+                         width=110, background="card").pack(side="left", padx=(0, 8))
+            self._button(row, "Copy token",
                          lambda: self._copy_to_clipboard(self.app.copy_care_token(), "Sign-in token copied."),
-                         width=146, background="card").pack(side="left")
+                         width=102, background="card").pack(side="left")
         self._care_message = self._label(row, "", self.font_small, tone="muted")
         self._care_message.pack(side="left", padx=8)
 
         activity = self._panel(self.body)
-        activity.pack(fill="x", pady=(10, 0))
-        self._label(activity, "Latest requests", self.font_sub).pack(anchor="w")
+        activity.pack(fill="both", expand=True, pady=(10, 0))
+        self._label(activity, "Recent requests", self.font_sub).pack(anchor="w")
         self._care_rows = tk.Frame(activity, bg=pal["card"])
         self._care_rows.pack(fill="x", pady=(6, 0))
         self._care_signature = None
@@ -1226,7 +1594,7 @@ class ArgusDesktopApp:
             self._care_status.configure(text=status)
         if self._pending_dispatch is not None:
             return
-        requests = self.app.get_care_history(limit=3)
+        requests = self.app.get_care_history(limit=6)
         if requests == self._care_signature:
             return
         self._care_signature = requests
@@ -1237,61 +1605,132 @@ class ArgusDesktopApp:
             return
         for req in requests:
             row = tk.Frame(self._care_rows, bg=self._palette()["card"])
-            row.pack(fill="x", pady=2)
+            row.pack(fill="x", pady=3)
             tag = " · SIMULATED" if "SIMULATED" in str(req.get("source", "")).upper() else ""
-            self._label(row, f"{req['request_type']}   ·   {req['status'].capitalize()}{tag}", self.font_small).pack(side="left")
+            ts = str(req.get("created_utc", ""))[:19].replace("T", " ")
+            self._label(row, f"{req['request_type']}   ·   {req['status'].capitalize()}{tag}   ·   {ts}", self.font_small).pack(side="left")
             if req["status"] == "PENDING":
                 def acknowledge(request_id: str = req["request_id"]) -> None:
                     self.app.acknowledge_care_request(request_id)
                     self._update_care_view()
-                self._button(row, "Acknowledge", acknowledge, width=112, background="card").pack(side="right")
+                self._button(row, "Acknowledge", acknowledge, width=112, selected=True, background="card").pack(side="right")
 
     def _render_settings_view(self) -> None:
         pal = self._palette()
-        self._section_heading("Settings", "Calibration, accessibility and camera diagnostics")
-        columns = tk.Frame(self.body, bg=pal["bg"])
-        columns.pack(fill="x")
-        columns.columnconfigure(0, weight=1, uniform="settings")
-        columns.columnconfigure(1, weight=1, uniform="settings")
-        gaze = self._panel(columns)
-        gaze.grid(column=0, row=0, sticky="nsew", padx=(0, 10))
-        self._label(gaze, "Eye tracking", self.font_section).pack(anchor="w")
-        self._settings_gaze = self._label(gaze, "", self.font_small, tone="muted")
-        self._settings_gaze.pack(fill="x", pady=(6, 9))
-        row = tk.Frame(gaze, bg=pal["card"])
-        row.pack(fill="x")
-        for label, mode, width in (("16 points [C]", "full_16", 108), ("4 targets [4]", "four_target", 106),
-                                   ("Horizontal [H]", "horizontal", 117)):
-            self._button(row, label, lambda m=mode: self.start_calibration(m), width=width,
-                         background="card").pack(side="left", padx=(0, 5))
-        self._label(gaze, "Filter profile", self.font_small, tone="muted").pack(anchor="w", pady=(12, 4))
-        row = tk.Frame(gaze, bg=pal["card"])
-        row.pack(fill="x")
-        for name in ("Original", "Balanced", "Stable", "Responsive"):
-            self._button(row, name, lambda n=name: self.app.set_filter_profile(n) and self.render_current_section(),
-                         width=84, selected=name == self.app.settings.filter_profile, background="card").pack(side="left", padx=(0, 5))
+        self._section_heading("Settings", "Everything here already exists in ARGUS Assist. Changes apply immediately.")
+        grid = tk.Frame(self.body, bg=pal["bg"])
+        grid.pack(fill="both", expand=True)
+        for c_i in range(3):
+            grid.columnconfigure(c_i, weight=1, uniform="settings_grid")
+        for r_i in range(4):
+            grid.rowconfigure(r_i, weight=1, uniform="settings_rows")
 
-        access = self._panel(columns)
-        access.grid(column=1, row=0, sticky="nsew")
-        self._label(access, "Accessibility", self.font_section).pack(anchor="w")
-        self._label(access, "Appearance", self.font_small, tone="muted").pack(anchor="w", pady=(6, 4))
-        row = tk.Frame(access, bg=pal["card"])
-        row.pack(fill="x")
-        for label, theme, width in (("Navy", "navy_teal", 73), ("High contrast", "high_contrast", 112), ("Light", "light", 73)):
-            self._button(row, label, lambda t=theme: self._set_theme(t), width=width,
-                         selected=self.theme_name == theme, background="card").pack(side="left", padx=(0, 5))
-        self._label(access, "Card labels", self.font_small, tone="muted").pack(anchor="w", pady=(10, 4))
-        row = tk.Frame(access, bg=pal["card"])
-        row.pack(fill="x")
-        for label, lang, width in (("English + Hindi", "en_hi", 124), ("English", "en", 80), ("Hindi", "hi", 70)):
-            self._button(row, label, lambda l=lang: self._set_language(l), width=width,
-                         selected=self.app.settings.language == lang, background="card").pack(side="left", padx=(0, 5))
+        def card(r: int, c: int, kicker: str, title: str) -> tk.Frame:
+            p = self._panel(grid, padding=8)
+            p.grid(row=r, column=c, sticky="nsew", padx=5, pady=3)
+            self._label(p, kicker.upper(), (self.ui_font_family, 9, "bold"), tone="muted").pack(anchor="w")
+            self._label(p, title, self.font_sub).pack(anchor="w", pady=(0, 4))
+            return p
 
-        diagnostics = self._panel(self.body)
-        diagnostics.pack(fill="x", pady=(10, 0))
-        self._label(diagnostics, "Camera diagnostics", self.font_section).pack(anchor="w")
-        self._settings_metrics = self._label(diagnostics, "", self.font_small, tone="muted")
-        self._settings_metrics.pack(anchor="w", pady=(6, 0))
+        def opt_row(parent: tk.Frame, items: Tuple[Tuple[str, Callable[[], None], bool], ...]) -> None:
+            row = tk.Frame(parent, bg=pal["card"])
+            row.pack(fill="x", pady=(1, 0))
+            for idx, (lbl, cmd, sel) in enumerate(items):
+                row.columnconfigure(idx, weight=1)
+                btn = self._button(row, lbl, cmd, width=96, height=32, selected=sel, background="card")
+                btn.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 4, 0))
+
+        # Row 0: Theme | Language | Text size
+        p00 = card(0, 0, "Appearance", "Theme")
+        opt_row(p00, (
+            ("Light", lambda: self._set_theme("light"), self.theme_name == "light"),
+            ("Dark", lambda: self._set_theme("dark"), self.theme_name in ("dark", "navy_teal")),
+            ("High contrast", lambda: self._set_theme("high_contrast"), self.theme_name == "high_contrast"),
+        ))
+
+        p01 = card(0, 1, "Language", "Language")
+        opt_row(p01, (
+            ("EN + HI", lambda: self._set_language("en_hi"), self.app.settings.language == "en_hi"),
+            ("English", lambda: self._set_language("en"), self.app.settings.language == "en"),
+            ("हिन्दी", lambda: self._set_language("hi"), self.app.settings.language == "hi"),
+        ))
+
+        p02 = card(0, 2, "Type", "Text size")
+        opt_row(p02, (
+            ("100%", lambda: self._set_text_scale(100), self.app.settings.text_scale_pct == 100),
+            ("115%", lambda: self._set_text_scale(115), self.app.settings.text_scale_pct == 115),
+            ("130%", lambda: self._set_text_scale(130), self.app.settings.text_scale_pct == 130),
+        ))
+
+        # Row 1: Hold to select | Card layout | Auto page scan
+        p10 = card(1, 0, "Selection", "Hold to select")
+        opt_row(p10, (
+            ("1.0 s", lambda: self._set_dwell(1.0), abs(self.app.settings.dwell_seconds - 1.0) < 0.05),
+            ("1.5 s", lambda: self._set_dwell(1.5), abs(self.app.settings.dwell_seconds - 1.5) < 0.05),
+            ("2.5 s", lambda: self._set_dwell(2.5), abs(self.app.settings.dwell_seconds - 2.5) < 0.05),
+        ))
+
+        p11 = card(1, 1, "Board", "Card layout")
+        cur_lay = self._gaze_layout() or self.app.settings.active_layout
+        opt_row(p11, (
+            ("Four cards", lambda: self._set_card_layout("reach3"), cur_lay == "reach3" and not self.mouse_preview_four_card),
+            ("Focus 4", lambda: self._set_card_layout("focus4"), cur_lay == "focus4"),
+            ("Two cards", lambda: self._set_card_layout("reach_horizontal"), cur_lay in ("reach_horizontal", "horizontal2")),
+        ))
+
+        p12 = card(1, 2, "Scanning", "Auto page scan")
+        opt_row(p12, (
+            ("Off", lambda: self._set_bool_setting("auto_scan_enabled", False), not self.app.settings.auto_scan_enabled),
+            ("On", lambda: self._set_bool_setting("auto_scan_enabled", True), self.app.settings.auto_scan_enabled),
+        ))
+
+        # Row 2: Camera preview | Spoken requests | Simple mode
+        p20 = card(2, 0, "Camera", "Camera preview")
+        opt_row(p20, (
+            ("Off", lambda: self._set_bool_setting("camera_preview_enabled", False), not self.app.settings.camera_preview_enabled),
+            ("On", lambda: self._set_bool_setting("camera_preview_enabled", True), self.app.settings.camera_preview_enabled),
+        ))
+        self._settings_preview_label = None
+        if self.app.settings.camera_preview_enabled:
+            self._settings_preview_label = tk.Canvas(p20, width=180, height=58, bg="#0E1521", highlightthickness=0)
+            self._settings_preview_label.pack(pady=(4, 0))
+            self._settings_preview_img_id = self._settings_preview_label.create_image(90, 29)
+
+        p21 = card(2, 1, "Voice", "Spoken requests")
+        opt_row(p21, (
+            ("Off", lambda: self._set_bool_setting("tts_enabled", False), not self.app.settings.tts_enabled),
+            ("On", lambda: self._set_bool_setting("tts_enabled", True), self.app.settings.tts_enabled),
+        ))
+
+        p22 = card(2, 2, "Board", "Simple mode")
+        opt_row(p22, (
+            ("Off", lambda: self._set_bool_setting("simple_mode", False), not self.app.settings.simple_mode),
+            ("On", lambda: self._set_bool_setting("simple_mode", True), self.app.settings.simple_mode),
+        ))
+
+        # Row 3: Diagnostics & Calibration | Care dashboard | Emergency stop
+        p30 = card(3, 0, "Tools", "Diagnostics & Filter")
+        self._settings_metrics = self._label(p30, "", (self.ui_font_family, 11), tone="muted")
+        self._settings_metrics.pack(anchor="w")
+        self._settings_gaze = self._label(p30, "", (self.ui_font_family, 11), tone="muted")
+        self._settings_gaze.pack(anchor="w")
+        opt_row(p30, (
+            ("Cal [C]", lambda: self.start_calibration("full_16"), False),
+            ("Horiz [H]", lambda: self.start_calibration("horizontal"), False),
+            (f"Filter: {self.app.settings.filter_profile}", lambda: self.cycle_filter_profile(), True),
+        ))
+
+        p31 = card(3, 1, "Dashboard", "Care dashboard")
+        self._label(p31, self.app.care_view.local_url or "Localhost active", self.font_small, tone="accent").pack(anchor="w")
+        self._label(p31, "Open in browser on this machine", (self.ui_font_family, 10), tone="muted").pack(anchor="w", pady=(0, 2))
+        self._button(p31, "Open in Brave", self._open_care, width=156, height=32, selected=True, background="card").pack(anchor="w")
+
+        p32 = card(3, 2, "Safety", "Emergency stop")
+        self._label(p32, "Drive control · Physical motors: STOP", (self.ui_font_family, 11), tone="muted").pack(anchor="w", pady=(0, 3))
+        opt_row(p32, (
+            ("E-STOP", self._stop_drive, False),
+            ("Reset [R]", self._reset_drive, False),
+        ))
         self._update_settings_view()
 
     def _update_settings_view(self) -> None:
@@ -1303,10 +1742,8 @@ class ArgusDesktopApp:
                          "reach_horizontal": "Horizontal qualified"}.get(layout, "Calibration required")
         telemetry = self.app.telemetry
         values = (
-            (self._settings_gaze, f"{qualification}   ·   {self._interaction_mode()}\n{summary or 'No calibration summary'}"),
-            (self._settings_metrics, f"{self._camera_status_text}   ·   {self.app.settings.camera_device}\n"
-             f"{telemetry.fps:.1f} FPS   ·   Gaze {telemetry.gaze_latency_ms:.1f} ms   ·   "
-             f"Hand {telemetry.hand_latency_ms:.1f} ms   ·   RAM {telemetry.ram_mb:.1f} MB"),
+            (self._settings_gaze, f"{qualification} · {summary or 'Uncalibrated'}"),
+            (self._settings_metrics, f"{self._camera_status_text} · {telemetry.fps:.1f} FPS · Gaze {telemetry.gaze_latency_ms:.1f}ms · RAM {telemetry.ram_mb:.0f}MB"),
         )
         for widget, value in values:
             if widget.cget("text") != value:
@@ -1322,11 +1759,36 @@ class ArgusDesktopApp:
             self._ask_canvas.focus_set()
 
     def _set_theme(self, theme: str) -> None:
-        self.theme_name = theme
+        self.theme_name = theme if theme in THEMES else "light"
+        self.app.settings.theme = self.theme_name
+        self.app.save_settings()
         self.render_current_section()
 
     def _set_language(self, lang: str) -> None:
         self.app.settings.language = lang
+        self.app.save_settings()
+        self.render_current_section()
+
+    def _set_text_scale(self, pct: int) -> None:
+        self.app.settings.text_scale_pct = int(pct)
+        self._apply_text_scale()
+        self.app.save_settings()
+        self.render_current_section()
+
+    def _set_dwell(self, secs: float) -> None:
+        self.app.set_dwell_and_timeout(dwell_seconds=secs)
+        self.app.save_settings()
+        self.render_current_section()
+
+    def _set_card_layout(self, layout: str) -> None:
+        ok = self.app.select_ask_layout(layout)
+        if not ok and layout in ("reach3", "focus4"):
+            self.app.ask_feedback = "Calibration required for 4-card gaze; using horizontal/preview."
+        self.render_current_section()
+
+    def _set_bool_setting(self, attr: str, value: bool) -> None:
+        setattr(self.app.settings, attr, bool(value))
+        self.app.save_settings()
         self.render_current_section()
 
     def _tick(self) -> None:
@@ -1357,6 +1819,10 @@ class ArgusDesktopApp:
                         self.cancel_confirmation(reason="tracking_loss")
                         trigger = None
                 calibrating = self.gaze_controller and self.gaze_controller.cal_state.active
+                if self.app.settings.auto_scan_enabled and not calibrating and not self.rest_eyes_paused and self.confirmation_target is None:
+                    if now - self._last_auto_scan_s >= 2.2:
+                        self._last_auto_scan_s = now
+                        self._move_card_focus(1)
                 if trigger and not self.rest_eyes_paused and not calibrating and self._gaze_layout() and not self._previewing():
                     if self.confirmation_target is None and any(r.label == trigger for r in self._card_bounds_norm):
                         self.begin_confirmation(trigger, source="gaze")
@@ -1367,6 +1833,12 @@ class ArgusDesktopApp:
                 self._redraw_ask_canvas()
             elif section == "DRIVE":
                 self._update_drive_view()
+            elif section == "SETTINGS" and self._settings_preview_label is not None and self._drive_sample is not None:
+                frame = self._drive_sample[0]
+                if frame is not None and self._settings_preview_label.winfo_exists():
+                    rgb = cv2.cvtColor(cv2.resize(cv2.flip(frame, 1), (180, 58)), cv2.COLOR_BGR2RGB)
+                    self._settings_preview_photo = ImageTk.PhotoImage(Image.fromarray(rgb), master=self.root)
+                    self._settings_preview_label.itemconfigure(self._settings_preview_img_id, image=self._settings_preview_photo)
             if now - self._last_telemetry_refresh >= .5:
                 self._last_telemetry_refresh = now
                 if self._camera_step_fn is None:
@@ -1388,7 +1860,9 @@ class ArgusDesktopApp:
                     try:
                         section = self.app.active_section
                         frame = self._camera_step_fn()
-                        if frame is not None and section == self.app.active_section == "DRIVE":
+                        if frame is not None and section == self.app.active_section and (
+                            section == "DRIVE" or (section == "SETTINGS" and self.app.settings.camera_preview_enabled)
+                        ):
                             self._drive_sample = (frame, self.app.last_hand_pred)
                     except Exception:
                         self._camera_status_text = "CAMERA WORKER ERROR"

@@ -64,6 +64,7 @@ CANONICAL_REQUEST_SCHEMA: Dict[str, Dict[str, Any]] = {
     "Television": {"label_en": "Television", "label_hi": "टीवी", "priority": "NORMAL", "urgent": False},
     "Conversation": {"label_en": "Conversation", "label_hi": "बातचीत", "priority": "NORMAL", "urgent": False},
     "Sleep": {"label_en": "Sleep", "label_hi": "नींद", "priority": "NORMAL", "urgent": False},
+    "Bed": {"label_en": "Bed", "label_hi": "बिस्तर", "priority": "NORMAL", "urgent": False},
 }
 
 REQUEST_ALIAS_MAP: Dict[str, str] = {
@@ -83,6 +84,7 @@ REQUEST_ALIAS_MAP: Dict[str, str] = {
     "family": "Family",
     "repositioning": "Repositioning",
     "call caregiver": "Caregiver",
+    "bed": "Bed",
 }
 
 

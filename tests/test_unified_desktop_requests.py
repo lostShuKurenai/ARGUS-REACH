@@ -12,14 +12,14 @@ from unittest.mock import patch
 from src.iot.protocol import LocalIoTStateStore, resolve_canonical_request_type
 from src.runtime.live_gaze_controller import LiveGazeFrameState
 from src.runtime.unified_app import ASK_SIX_PAGES, ArgusUnifiedApp
-from src.ui.desktop_app import ArgusDesktopApp
+from src.ui.desktop_app import ASK_HORIZONTAL_ITEMS, ArgusDesktopApp
 
 
 class UnifiedAskRequestsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="argus_unified_ask_")
         self.addCleanup(self.tmp.cleanup)
-        self.app = ArgusUnifiedApp(db_path=Path(self.tmp.name) / "care.db", start_care_server=False, demo_mode=True)
+        self.app = ArgusUnifiedApp(db_path=Path(self.tmp.name) / "care.db", start_care_server=False, demo_mode=True, settings_path=None)
         self.addCleanup(self.app.shutdown)
         self.app.settings.tts_enabled = False
 
@@ -28,10 +28,14 @@ class UnifiedAskRequestsTests(unittest.TestCase):
         for page in ASK_SIX_PAGES:
             for label in page:
                 self.assertTrue(self.app.dispatch_ask_card(label), label)
-                if label not in ("Next", "Repeat"):
+                if label not in ("Next", "Repeat", "Rest Eyes"):
                     expected[label] = resolve_canonical_request_type(label)[0]
+        # Preserved additional requests remain canonically supported
+        for extra in ("Discomfort", "Conversation", "Sleep"):
+            self.assertTrue(self.app.dispatch_ask_card(extra), extra)
+            expected[extra] = resolve_canonical_request_type(extra)[0]
         history = self.app.get_care_history()
-        self.assertEqual(len(history), 17)
+        self.assertEqual(len(history), len(expected))
         self.assertEqual({rec["request_type"]: rec["canonical_type"] for rec in history}, expected)
         outside = next(rec for rec in history if rec["request_type"] == "Outside")
         self.assertEqual(outside["label_hi"], "बाहर")
@@ -40,7 +44,7 @@ class UnifiedAskRequestsTests(unittest.TestCase):
         self.assertIn("already pending", self.app.ask_feedback)
         self.assertFalse(self.app.dispatch_ask_card("Nonexistent"))
         self.assertFalse(self.app.dispatch_ask_card("Water", source="gaze"))
-        self.assertEqual(len(self.app.get_care_history()), 17)
+        self.assertEqual(len(self.app.get_care_history()), len(expected))
 
     def test_failed_insert_does_not_publish_or_block_retry(self) -> None:
         store = self.app.store
@@ -61,7 +65,7 @@ class UnifiedAskCanvasTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory(prefix="argus_unified_canvas_")
         self.addCleanup(tmp.cleanup)
-        self.app = ArgusUnifiedApp(db_path=Path(tmp.name) / "care.db", start_care_server=False, demo_mode=True)
+        self.app = ArgusUnifiedApp(db_path=Path(tmp.name) / "care.db", start_care_server=False, demo_mode=True, settings_path=None)
         self.addCleanup(self.app.shutdown)
         self.app.settings.tts_enabled = False
         self.gui = ArgusDesktopApp(self.app, preview_if_unqualified=True)
@@ -104,7 +108,7 @@ class UnifiedAskCanvasTests(unittest.TestCase):
     def test_failed_dispatch_keeps_tick_running_then_fresh_request_succeeds(self) -> None:
         self.app.set_gaze_qualification(qualified=True, layouts=("reach_horizontal",))
         self.app.select_ask_layout("reach_horizontal")
-        self.gui.ask_page = 11
+        self.gui.ask_page = ASK_HORIZONTAL_ITEMS.index("Outside")
         self.gui.compute_card_rects()
         self.move_gaze(x=.25, y=.50, trigger="Outside")
         self.assertEqual(self.gui.confirmation_target, "Outside")
