@@ -70,6 +70,7 @@ class TimestampBlinkDetector:
         *,
         face_detected: bool = True,
         confidence: float = 1.0,
+        downward_gaze_hint: bool = False,
     ) -> EyeMetrics:
         """Update blink state machine using an explicit monotonic timestamp."""
         if not face_detected or ear is None or not math.isfinite(ear):
@@ -85,8 +86,11 @@ class TimestampBlinkDetector:
             )
 
         event = BlinkEvent.NONE
+        # Downward gaze lowers upper eyelid slightly; allow bounded margin when iris is visible
+        eff_close = max(0.135, self.close_threshold - 0.035) if downward_gaze_hint else self.close_threshold
+        eff_open = max(eff_close + float(self.config.hysteresis_margin), self.open_threshold - (0.025 if downward_gaze_hint else 0.0))
         if self._state != EyeState.CLOSED:
-            if ear < self.close_threshold:
+            if ear < eff_close:
                 self._state = EyeState.CLOSED
                 self._closed_since_s = timestamp_s
                 self._long_blink_fired = False
@@ -98,7 +102,7 @@ class TimestampBlinkDetector:
                 0.0,
                 timestamp_s - (self._closed_since_s if self._closed_since_s is not None else timestamp_s),
             )
-            if ear >= self.open_threshold:
+            if ear >= eff_open:
                 self._last_blink_duration_s = closed_dur
                 self._closed_since_s = None
                 self._state = EyeState.OPEN
@@ -158,9 +162,15 @@ class TimestampBlinkDetector:
         geom = face_result.eye_geometry
         if geom is None:
             return self.update_from_ear(None, timestamp_s, face_detected=True, confidence=0.0)
+        downward_hint = bool(
+            geom.valid
+            and geom.iris_rel_y is not None
+            and float(geom.iris_rel_y) > 0.56
+        )
         return self.update_from_ear(
             geom.mean_ear,
             timestamp_s,
             face_detected=True,
             confidence=geom.confidence,
+            downward_gaze_hint=downward_hint,
         )

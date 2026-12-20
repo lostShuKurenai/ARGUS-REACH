@@ -75,6 +75,7 @@ class LiveGazeFrameState:
     confidence: float = 0.0
     raw_xy: Optional[Tuple[float, float]] = None
     calibrated_xy: Optional[Tuple[float, float]] = None
+    unconstrained_filtered_xy: Optional[Tuple[float, float]] = None
     filtered_xy: Optional[Tuple[float, float]] = None
     visual_xy: Optional[Tuple[float, float]] = None
     active_target: Optional[str] = None
@@ -405,6 +406,8 @@ class LiveGazeController:
 
         raw_xy = (max(0.0, min(1.0, cal_xy[0])), max(0.0, min(1.0, cal_xy[1])))
         t_flt0 = time.perf_counter()
+        if self.app.gaze_boundary.filter_profile != self.app.settings.filter_profile:
+            self.app.gaze_boundary.set_filter_profile(self.app.settings.filter_profile)
         horiz_lock = self.app.settings.active_layout in ("reach_horizontal", "horizontal2", "guided4")
         self.app.gaze_boundary.config = type(self.app.gaze_boundary.config)(
             filter_profile=self.app.gaze_boundary.filter_profile,
@@ -414,6 +417,7 @@ class LiveGazeController:
             qualified_layouts=self.app.settings.qualified_layouts,
         )
         fx, fy = self.app.gaze_boundary.apply_boundary(raw_xy[0], raw_xy[1], confidence=g_res.confidence, timestamp_s=cf.timestamp_s)
+        unconstrained_fxy = (float(fx), float(raw_xy[1])) if (horiz_lock and fx is not None) else ((float(fx), float(fy)) if (fx is not None and fy is not None) else None)
         self.app.latency_profiler.record("cursor_filter_ms", (time.perf_counter() - t_flt0) * 1000.0)
 
         if fx is None or fy is None or paused:
@@ -427,6 +431,7 @@ class LiveGazeController:
                 confidence=g_res.confidence,
                 raw_xy=raw_xy,
                 calibrated_xy=cal_xy,
+                unconstrained_filtered_xy=unconstrained_fxy,
                 gaze_latency_ms=lm_res.inference_latency_ms + g_res.inference_latency_ms,
                 failure_reason=self.last_failure_reason,
             )
@@ -476,6 +481,7 @@ class LiveGazeController:
             confidence=g_res.confidence,
             raw_xy=raw_xy,
             calibrated_xy=cal_xy,
+            unconstrained_filtered_xy=unconstrained_fxy,
             filtered_xy=snap.filtered_xy,
             visual_xy=snap.visual_xy,
             active_target=snap.active_target,
@@ -530,6 +536,8 @@ class LiveGazeController:
         if self.cal_state.stage == "FIT":
             if geom is not None and geom.mean_ear is not None:
                 self._cal_ear_samples.append(float(geom.mean_ear))
+                if len(self._cal_ear_samples) == 10:
+                    self.blink_detector.calibrate_ear_baseline(self._cal_ear_samples)
             self._fit_feats.append(feat_7d)
             self._fit_xy.append((tx, ty))
             self._fit_visits.append(self.cal_state.target_index)

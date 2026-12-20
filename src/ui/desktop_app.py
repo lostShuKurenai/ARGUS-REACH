@@ -646,6 +646,13 @@ class ArgusDesktopApp:
 
     def cycle_filter_profile(self) -> str:
         prof = self.app.cycle_filter_profile()
+        self.app.save_settings()
+        self.render_current_section()
+        return prof
+
+    def _set_filter_profile(self, profile: str) -> str:
+        prof = self.app.set_filter_profile(profile)
+        self.app.save_settings()
         self.render_current_section()
         return prof
 
@@ -672,12 +679,12 @@ class ArgusDesktopApp:
 
     def _interaction_mode(self) -> str:
         if self._previewing():
-            return "Visual Preview"
+            return "UI Preview (Mouse/KB Only)"
         _eff, kind, _reason = self.app.effective_ask_layout()
         return {
-            "LIVE_FOUR_CARD": "Live Four Cards",
+            "LIVE_FOUR_CARD": "Direct Four Cards",
             "GUIDED_FOUR_CARD": "Guided Four Cards",
-            "LIVE_HORIZONTAL": "Live Horizontal Two Cards",
+            "LIVE_HORIZONTAL": "Horizontal Two Cards",
         }.get(kind, "Calibration required")
 
     def _has_critical_error(self) -> bool:
@@ -701,7 +708,7 @@ class ArgusDesktopApp:
         elif self.rest_eyes_paused:
             status, color = "Eyes resting", pal["warn"]
         elif self._previewing():
-            status, color = "UI preview · simulation only", pal["status_fg"]
+            status, color = "UI Preview · Mouse/KB Only", pal["status_fg"]
         else:
             status, color = {
                 "ACTIVE": ("Tracking active", pal["status_fg"]),
@@ -804,7 +811,7 @@ class ArgusDesktopApp:
             ("Resume" if self.rest_eyes_paused else "Rest Eyes", self._toggle_rest_eyes, 96),
             ("Calibrate [C]", lambda: self.start_calibration("full_16"), 110),
             ("Diag [D]", self._toggle_diagnostics, 78),
-            ("Exit preview" if self._previewing() else "4-card preview", self._toggle_mouse_preview, 118),
+            ("Exit UI Preview" if self._previewing() else "UI Preview (Mouse)", self._toggle_mouse_preview, 142),
         ):
             button = self._button(btn_row, label, command, width=width)
             button.pack(side="left", padx=(6, 0))
@@ -992,7 +999,7 @@ class ArgusDesktopApp:
             self._build_confirmation(c, w, h)
         else:
             preview = self._previewing()
-            self._preview_button.itemconfigure("caption", text="Exit preview" if preview else "4-card preview")
+            self._preview_button.itemconfigure("caption", text="Exit UI Preview" if preview else "UI Preview (Mouse)")
             dwell_s = self.app.settings.dwell_seconds
             cal_obj = self.gaze_controller.cal_state if self.gaze_controller else None
             eff_lay = self._gaze_layout()
@@ -1028,7 +1035,7 @@ class ArgusDesktopApp:
             elif cal_obj and cal_obj.result_state == "QUALIFIED" and cal_obj.result_message:
                 hint_txt = f"{cal_obj.result_message}  ·  Dwell {dwell_s:.1f}s to select"
             elif preview:
-                hint_txt = "Visual preview (4 cards) · Click, keyboard, or Exit preview for live camera"
+                hint_txt = "UI Preview (Mouse/KB Only) · Click, keyboard, or Exit UI Preview for live gaze"
             elif not eff_lay:
                 hint_txt = "Live camera active · Press [4] 4-Card Cal, [C] 16-Pt Cal, or [H] Horizontal Cal"
             else:
@@ -1387,15 +1394,17 @@ class ArgusDesktopApp:
             lat = self.app.latency_profiler.summary()
             age_ms = lat.get("frame_age_ms", {}).get("median_ms", 0.0)
             cal_sum = self.gaze_controller.cal_state.last_summary if self.gaze_controller else "None"
-            g_xy = f"({gs.filtered_xy[0]:.2f}, {gs.filtered_xy[1]:.2f})" if gs.filtered_xy else "--"
+            cal_s = f"({gs.calibrated_xy[0]:.2f},{gs.calibrated_xy[1]:.2f})" if gs.calibrated_xy else "--"
+            f2d_s = f"({gs.unconstrained_filtered_xy[0]:.2f},{gs.unconstrained_filtered_xy[1]:.2f})" if gs.unconstrained_filtered_xy else "--"
+            int_s = f"({gs.filtered_xy[0]:.2f},{gs.filtered_xy[1]:.2f})" if gs.filtered_xy else "--"
             fail_s = gs.failure_reason or (self.gaze_controller.last_failure_reason if self.gaze_controller else "") or "none"
             diag_lines = (
                 f"FPS {self.app.telemetry.fps:.1f}  |  Gaze {gs.gaze_latency_ms:.1f}ms  |  Age {age_ms:.1f}ms",
                 f"State: {gs.tracking_state}  |  Face: {gs.face_detected}  |  Conf: {gs.confidence:.2f}",
                 f"Profile: {cal_sum[:32]}",
                 f"Mode: {self._interaction_mode()}  |  Filter: {self.app.settings.filter_profile}",
-                f"GazeXY: {g_xy}  |  Focus: {gs.active_target or '-'} ({dwell_pct * 100:.0f}%)",
-                f"Last skip/fail: {fail_s}",
+                f"Cal2D: {cal_s}  |  Filt2D: {f2d_s}  |  Interact: {int_s}",
+                f"Focus: {gs.active_target or '-'} ({dwell_pct * 100:.0f}%)  |  Last skip/fail: {fail_s}",
             )
             diag_sig = "\n".join(diag_lines)
             if diag_sig != self._diag_signature:
@@ -1956,9 +1965,9 @@ class ArgusDesktopApp:
         req_lay = self.app.settings.requested_layout
         eff_lay, eff_kind, eff_reason = self.app.effective_ask_layout()
         opt_row(p11, (
-            ("Four cards", lambda: self._set_card_layout("reach3"), req_lay in ("reach3", "focus4")),
-            ("Guided 4", lambda: self._set_card_layout("guided4"), req_lay == "guided4"),
-            ("Two cards", lambda: self._set_card_layout("reach_horizontal"), req_lay in ("reach_horizontal", "horizontal2")),
+            ("Direct 4-Card", lambda: self._set_card_layout("reach3"), req_lay in ("reach3", "focus4")),
+            ("Guided 4-Card", lambda: self._set_card_layout("guided4"), req_lay == "guided4"),
+            ("Horiz 2-Card", lambda: self._set_card_layout("reach_horizontal"), req_lay in ("reach_horizontal", "horizontal2")),
         ))
         self._settings_layout_info = self._label(p11, "", self.font_small, tone="muted")
         self._settings_layout_info.configure(font=(self.ui_font_family, 10))
@@ -2008,8 +2017,11 @@ class ArgusDesktopApp:
         opt_row(p30, (
             ("4-Card [4]", lambda: self.start_calibration("four_target"), False),
             ("Horiz [H]", lambda: self.start_calibration("horizontal"), False),
-            (f"Filter: {self.app.settings.filter_profile}", lambda: self.cycle_filter_profile(), True),
             ("Diag [D]", self._toggle_diagnostics, self._diagnostics_enabled),
+        ))
+        opt_row(p30, tuple(
+            (p, (lambda prof=p: self._set_filter_profile(prof)), self.app.settings.filter_profile == p)
+            for p in ("Original", "Balanced", "Stable", "Smooth", "Responsive")
         ))
 
         p31 = card(3, 1, "Dashboard", "Care dashboard")

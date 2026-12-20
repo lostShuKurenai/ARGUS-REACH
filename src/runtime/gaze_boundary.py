@@ -15,7 +15,7 @@ import json
 import math
 from pathlib import Path
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -80,6 +80,17 @@ FILTER_PROFILES: Dict[str, FilterProfileParams] = {
         deadzone_y=0.004,
         outlier_jump_norm=0.50,
     ),
+    "Smooth": FilterProfileParams(
+        name="Smooth",
+        min_cutoff_x=0.52,
+        min_cutoff_y=0.38,
+        beta_x=1.55,
+        beta_y=1.35,
+        d_cutoff=1.00,
+        deadzone_x=0.012,
+        deadzone_y=0.015,
+        outlier_jump_norm=0.22,
+    ),
 }
 
 _PROFILE_ALIASES: Dict[str, str] = {
@@ -89,6 +100,7 @@ _PROFILE_ALIASES: Dict[str, str] = {
     "stable": "Stable",
     "steady": "Stable",
     "responsive": "Responsive",
+    "smooth": "Smooth",
 }
 
 
@@ -178,22 +190,26 @@ class GazeStabilizationBoundary:
         self._last_ts_s: Optional[float] = None
         self._last_raw: Optional[Tuple[float, float]] = None
         self._pending_outlier: Optional[Tuple[float, float]] = None
+        self._median_window: List[Tuple[float, float]] = []
+        self._recovery_frames: int = 0
         self._recorded_trajectory: List[Dict[str, float]] = []
         self._recording_enabled: bool = False
 
     def set_filter_profile(self, profile: str) -> str:
-        """Switch between Original, Balanced, Stable, and Responsive filter profiles."""
+        """Switch between Original, Balanced, Stable, Smooth, and Responsive filter profiles."""
         self.filter_profile = canonical_filter_profile(profile)
         self.reset()
         return self.filter_profile
 
     def reset(self) -> None:
-        """Reset filter state after tracking loss or camera changes."""
+        """Reset filter state after tracking loss, blink recovery, or camera changes."""
         self._ax_x.reset()
         self._ax_y.reset()
         self._last_ts_s = None
         self._last_raw = None
         self._pending_outlier = None
+        self._median_window.clear()
+        self._recovery_frames = 3
 
     def set_recording(self, enabled: bool) -> None:
         """Enable or disable consent-based numeric trajectory recording (no images)."""
@@ -233,7 +249,16 @@ class GazeStabilizationBoundary:
 
         params = FILTER_PROFILES[self.filter_profile]
 
-        # Single-frame outlier rejection: require two consecutive frames to confirm large jumps
+        # Single-frame outlier rejection + 3-frame median guard for Smooth profile
+        if self.filter_profile == "Smooth":
+            self._median_window.append((rx, ry))
+            if len(self._median_window) > 3:
+                self._median_window.pop(0)
+            if len(self._median_window) == 3 and self._last_raw is not None:
+                if math.hypot(rx - self._last_raw[0], ry - self._last_raw[1]) > params.outlier_jump_norm * 0.75:
+                    rx = float(sorted(p[0] for p in self._median_window)[1])
+                    ry = float(sorted(p[1] for p in self._median_window)[1])
+
         if self._last_raw is not None:
             jump = math.hypot(rx - self._last_raw[0], ry - self._last_raw[1])
             if jump > params.outlier_jump_norm:
@@ -246,8 +271,18 @@ class GazeStabilizationBoundary:
                 self._pending_outlier = None
         self._last_raw = (rx, ry)
 
-        fx = self._ax_x.step(rx, dt, min_cutoff=params.min_cutoff_x, beta=params.beta_x, d_cutoff=params.d_cutoff, deadzone=params.deadzone_x)
-        fy = self._ax_y.step(ry, dt, min_cutoff=params.min_cutoff_y, beta=params.beta_y, d_cutoff=params.d_cutoff, deadzone=params.deadzone_y)
+        eff_min_x, eff_min_y = params.min_cutoff_x, params.min_cutoff_y
+        eff_beta_x, eff_beta_y = params.beta_x, params.beta_y
+        if self._recovery_frames > 0:
+            # Soften initial post-blink / tracking-recovery frames to prevent cursor jump
+            self._recovery_frames -= 1
+            eff_min_x *= 0.65
+            eff_min_y *= 0.65
+            eff_beta_x *= 0.5
+            eff_beta_y *= 0.5
+
+        fx = self._ax_x.step(rx, dt, min_cutoff=eff_min_x, beta=eff_beta_x, d_cutoff=params.d_cutoff, deadzone=params.deadzone_x)
+        fy = self._ax_y.step(ry, dt, min_cutoff=eff_min_y, beta=eff_beta_y, d_cutoff=params.d_cutoff, deadzone=params.deadzone_y)
 
         if self._post_filter_hook is not None:
             fx, fy = self._post_filter_hook(fx, fy, float(confidence), dt)
@@ -256,11 +291,16 @@ class GazeStabilizationBoundary:
         return max(xmin, min(xmax, fx)), max(ymin, min(ymax, fy))
 
 
-def benchmark_filter_profiles(trajectory: Iterable[Dict[str, float]]) -> Dict[str, Dict[str, float]]:
-    """Evaluate all 4 filter profiles on an identical numeric trajectory."""
+def benchmark_filter_profiles(
+    trajectory: Iterable[Dict[str, float]],
+    *,
+    profiles: Optional[Sequence[str]] = None,
+) -> Dict[str, Dict[str, float]]:
+    """Evaluate filter profiles on an identical numeric trajectory."""
     pts = list(trajectory)
     results: Dict[str, Dict[str, float]] = {}
-    for pname in ("Original", "Balanced", "Stable", "Responsive"):
+    profile_list = tuple(profiles) if profiles is not None else ("Original", "Balanced", "Stable", "Responsive")
+    for pname in profile_list:
         b = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=pname))
         filtered: List[Tuple[float, float]] = []
         t0 = time.perf_counter()

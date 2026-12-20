@@ -183,6 +183,13 @@ class ArgusUnifiedApp:
     ) -> None:
         self.active_section: str = "ASK"
         self.demo_mode: bool = bool(demo_mode)
+        if settings_path is not None and Path(settings_path) == Path("configs/desktop_ui_settings.json") and db_path is not None:
+            try:
+                import tempfile
+                if str(Path(db_path)).startswith(tempfile.gettempdir()):
+                    settings_path = Path(db_path).parent / "desktop_ui_settings.json"
+            except Exception:
+                pass
         self.settings_path: Optional[Path] = Path(settings_path) if settings_path is not None else None
         self.gaze_boundary = gaze_boundary or GazeStabilizationBoundary(GazeStabilizationConfig())
         self.store = LocalIoTStateStore(db_path=db_path or Path("reports/unified_care.db"))
@@ -375,13 +382,13 @@ class ArgusUnifiedApp:
         return eff, kind, reason
 
     def set_filter_profile(self, profile: str) -> str:
-        """Switch gaze filter profile (Original, Balanced, Stable, Responsive)."""
+        """Switch gaze filter profile (Original, Balanced, Stable, Smooth, Responsive)."""
         canonical = self.gaze_boundary.set_filter_profile(profile)
         self.settings.filter_profile = canonical
         return canonical
 
     def cycle_filter_profile(self) -> str:
-        order = ("Original", "Balanced", "Stable", "Responsive")
+        order = ("Original", "Balanced", "Stable", "Smooth", "Responsive")
         idx = (order.index(self.settings.filter_profile) + 1) % len(order) if self.settings.filter_profile in order else 0
         return self.set_filter_profile(order[idx])
 
