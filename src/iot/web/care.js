@@ -62,8 +62,8 @@ const badge = (id, value, tone) => {
 };
 const escapeHtml = value => String(value ?? "").replaceAll("&", "&amp;")
   .replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-const requestName = name => {
-  const [en, hi] = (HI[name] || name || "").split(" / ");
+const requestName = (name, hindi = "") => {
+  const [en, hi] = HI[name]?.split(" / ") || [name || "", hindi];
   if (careLanguage === "hi" && hi) return `<span lang="hi">${escapeHtml(hi)}</span> ${escapeHtml(en)}`;
   return escapeHtml(en) + (hi ? ` <span lang="hi">${escapeHtml(hi)}</span>` : "");
 };
@@ -206,7 +206,7 @@ const actionButton = (css, action, id, label) =>
   `<button type="button" class="${css}" data-action="${action}" data-id="${escapeHtml(id)}">${label}</button>`;
 const requestStatus = request => statusTag(request.status, request.status === "PENDING" ? "warn" : "ok");
 const requestPriority = request => statusTag(request.priority || "NORMAL", request.priority === "HIGH" ? "bad" : "badge-neutral");
-const requestTitle = request => `<strong class="request-name">${requestName(request.request_type)}</strong>`;
+const requestTitle = request => `<strong class="request-name">${requestName(request.request_type, request.label_hi)}</strong>`;
 const requestMeta = request => `${escapeHtml(request.timestamp_utc)} · ${escapeHtml(request.source)} · ${escapeHtml(request.delivery_state || "DELIVERED")}`;
 
 let latestRequests = [];

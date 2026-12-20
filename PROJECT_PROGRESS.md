@@ -1,5 +1,9 @@
 # Project Progress — NRL_ARGUS
 
+## 2026-12-20 — Unified desktop redesign and Care request recovery
+
+The eye and hand launchers share the redesigned Tkinter desktop. The four-card preview, qualified gaze layouts and bilingual confirmation now use the same design. Care supports all 17 caregiver request types, including Outside, with durable publication and background dispatch. Physical motors stay disabled and promotion remains pending operator approval. See the [desktop validation report](reports/ARGUS_FINAL_DESKTOP_VALIDATION.md) for screenshots, model hashes, timing and regression results.
+
 ## 2026-12-19 — P28 Milestone 4A
 
 Milestone 4A keeps the patient cursor inside the active layout and keeps invalid or off-layout gaze from extending dwell. Eye Lab now reports capture separately from gaze tracking. The original V4 pipeline, Ridge calibration and cursor filter are preserved. The [webcam check](docs/STABLE_V4_GAZE_VERIFICATION.md#milestone-4a-boundary-and-camera-check) covers the remaining physical validation.

@@ -36,7 +36,7 @@ class TestMilestone10LiveRuntime(unittest.TestCase):
                 gui._refresh_footer()
                 ask_footer = gui.footer_lbl.cget("text")
                 self.assertIn("Page 1 of", ask_footer)
-                self.assertEqual(gui.footer_right_lbl.cget("text"), "Demo mode")
+                self.assertIn("Demo mode", gui.footer_right_lbl.cget("text"))
                 self.assertNotIn("FPS:", ask_footer)
                 gui.select_section("SETTINGS")
                 gui._refresh_footer()
@@ -49,6 +49,11 @@ class TestMilestone10LiveRuntime(unittest.TestCase):
                 rects = gui.compute_card_rects()
                 self.assertEqual(len(rects), 2)
                 self.assertEqual(rects[1].label, "Next")
+
+                # Unqualified demo gaze must still honor the existing calibration gate.
+                self.assertFalse(app.dispatch_ask_card("Water", source="gaze"))
+                app.set_gaze_qualification(qualified=True, layouts=("horizontal2",))
+                self.assertTrue(app.select_ask_layout("horizontal2"))
 
                 # 3. Simulate gaze-driven dwell trigger -> opens Confirmation (Confirm LEFT, Cancel RIGHT)
                 gui.set_gaze_state(LiveGazeFrameState(

@@ -16,7 +16,7 @@ from src.hand.hand_v2_numpy import HandGestureEngine, HandGesturePrediction
 from src.hardware import DryRunMotorDriver
 from src.iot.dashboard import CaregiverDashboardServer
 from src.iot.patient_ui import PatientCommunicationController, speak_local_tts
-from src.iot.protocol import LocalIoTStateStore
+from src.iot.protocol import CANONICAL_REQUEST_SCHEMA, LocalIoTStateStore, resolve_canonical_request_type
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
 from src.runtime.latency_profiler import PipelineLatencyProfiler
 from src.runtime.sticky_focus import StickyFocusConfig, StickyFocusController
@@ -25,34 +25,41 @@ logger = logging.getLogger(__name__)
 
 SECTIONS: Tuple[str, ...] = ("ASK", "DRIVE", "CARE", "SETTINGS")
 
-ASK_CARD_CATALOG: Dict[str, Tuple[Tuple[str, str], ...]] = {
-    "Essentials": (
-        ("Water", "पानी (Water)"),
-        ("Food", "भोजन (Food)"),
-        ("Medicine", "दवा (Medicine)"),
-        ("Washroom", "शौचालय (Washroom)"),
-        ("Rest", "आराम (Rest)"),
-        ("Pain", "दर्द (Pain)"),
-        ("Help", "मदद (Help)"),
-        ("Call Caregiver", "देखभालकर्ता को बुलाएं (Call Caregiver)"),
-    ),
-    "Activities": (
-        ("Garden", "बगीचा (Garden)"),
-        ("Music", "संगीत (Music)"),
-        ("Television", "टीवी (Television)"),
-        ("Family", "परिवार (Family)"),
-        ("Outside", "बाहर (Outside)"),
-        ("Sleep", "नींद (Sleep)"),
-    ),
-    "Responses": (
-        ("Yes", "हाँ (Yes)"),
-        ("No", "नहीं (No)"),
-        ("Next", "अगला (Next)"),
-        ("Previous", "पिछला (Previous)"),
-        ("Repeat", "दोहराएं (Repeat)"),
-        ("Cancel", "रद्द करें (Cancel)"),
-    ),
+ASK_PAGE_GROUPS = (
+    ("Essentials", ("Water", "Food", "Medicine")),
+    ("Essentials", ("Washroom", "Rest", "Pain")),
+    ("Essentials", ("Help", "Discomfort", "Caregiver")),
+    ("Activities", ("Family", "Garden", "Outside")),
+    ("Activities", ("Music", "Television", "Conversation")),
+    ("Responses", ("Yes", "No", "Repeat")),
+)
+ASK_SIX_PAGES = tuple((*labels, "Next") for _, labels in ASK_PAGE_GROUPS)
+ASK_LOCAL_LABELS = {
+    "Next": "आगे", "Previous": "पिछला", "Repeat": "दोहराएं",
+    "Confirm": "पुष्टि करें", "Cancel": "रद्द करें", "Rest Eyes": "आंखों को आराम दें",
 }
+ASK_HINDI_OVERRIDES = {"Food": "खाना", "Medicine": "दवाई"}
+
+
+def ask_label_hi(label: str) -> str:
+    """Use the caregiver registry for requests and the local labels for controls."""
+    if label in ASK_LOCAL_LABELS:
+        return ASK_LOCAL_LABELS[label]
+    if label in ASK_HINDI_OVERRIDES:
+        return ASK_HINDI_OVERRIDES[label]
+    canonical, _ = resolve_canonical_request_type(label)
+    return str(CANONICAL_REQUEST_SCHEMA[canonical]["label_hi"]).split(" (", 1)[0]
+
+
+ASK_CARD_CATALOG = {
+    category: tuple(
+        (label, ask_label_hi(label))
+        for group, labels in ASK_PAGE_GROUPS if group == category
+        for label in labels
+    )
+    for category in ("Essentials", "Activities", "Responses")
+}
+
 
 _HAND_INTENT_TO_CMD: Dict[str, WheelchairCommand] = {
     "UP": WheelchairCommand.FORWARD,
@@ -176,6 +183,7 @@ class ArgusUnifiedApp:
         self.drive_command: WheelchairCommand = WheelchairCommand.STOP
         self.last_hand_pred: Optional[HandGesturePrediction] = None
         self.last_spoken_label: Optional[str] = None
+        self.ask_feedback = ""
         self.telemetry = UnifiedTelemetry()
         self.settings = UnifiedSettingsState()
         self.latency_profiler = PipelineLatencyProfiler()
@@ -296,31 +304,44 @@ class ArgusUnifiedApp:
 
     def dispatch_ask_card(self, label: str, *, source: str = "ui_click") -> bool:
         """Dispatch an ASK card (or Repeat/Cancel) with duplicate prevention & optional TTS."""
-        if label == "Repeat" and self.last_spoken_label:
-            if self.settings.tts_enabled:
+        self.ask_feedback = ""
+        if source == "gaze" and not self.settings.gaze_qualified:
+            self.ask_feedback = "Calibrate before using gaze selection."
+            return False
+        if label == "Repeat":
+            if self.last_spoken_label and self.settings.tts_enabled:
                 speak_local_tts(self.last_spoken_label)
+            elif not self.last_spoken_label:
+                self.ask_feedback = "No previous request to repeat."
             return True
         if label == "Cancel":
             self.patient_ui.pending_confirm_label = None
             self.patient_ui.dwell_elapsed_s = 0.0
             return True
-        if label in ("Next", "Previous"):
+        if label in ("Next", "Previous", "Rest Eyes"):
             return True
-        if source == "gaze" and not self.settings.gaze_qualified:
-            if not self.demo_mode:
-                return False
-            req_src = "SIMULATED / demo_unqualified_gaze"
-        else:
-            req_src = f"SIMULATED / unified_ask_{source}"
+        try:
+            _, request_type = resolve_canonical_request_type(label)
+        except ValueError:
+            self.ask_feedback = "This option is unavailable. Choose another request."
+            return False
+        try:
+            ok, reason, _ = self.store.submit_request(
+                request_type, source=f"SIMULATED / unified_ask_{source}", patient_id="p1",
+            )
+        except Exception:
+            logger.exception("Care request could not be saved")
+            self.ask_feedback = "Request could not be saved. Please try again."
+            return False
+        if not ok:
+            self.ask_feedback = ("This request is already pending." if reason == "duplicate_active_request"
+                                 else "Request could not be saved. Please try again.")
+            return False
         self.last_spoken_label = label
+        self.ask_feedback = f"{label} request sent to Care."
         if self.settings.tts_enabled:
             speak_local_tts(label)
-        ok, _reason, _rec = self.store.submit_request(
-            label,
-            source=req_src,
-            patient_id="p1",
-        )
-        return ok
+        return True
 
     def step_drive_hand(self, hand_pred: HandGesturePrediction) -> WheelchairCommand:
         """Update DRIVE virtual wheelchair simulation from Hand V2 prediction."""

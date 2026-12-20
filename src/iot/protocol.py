@@ -4,6 +4,7 @@ from collections import deque
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+import logging
 from pathlib import Path
 import sqlite3
 import time
@@ -34,25 +35,6 @@ SUPPORTED_CAREGIVER_REQUESTS: Tuple[str, ...] = (
     "Food",
 )
 
-EXTENDED_CAREGIVER_REQUESTS: Tuple[str, ...] = (
-    "Help",
-    "Pain",
-    "Water",
-    "Food",
-    "Toilet",
-    "Medicine",
-    "Yes",
-    "No",
-    "Family",
-    # Preserved P14 aliases for full backward compatibility
-    "Meal",
-    "Washroom",
-    "Medicine request",
-    "Assistance",
-    "Repositioning",
-    "Emergency help",
-)
-
 HIGH_PRIORITY_REQUESTS = frozenset({"Emergency help", "Pain", "Assistance", "Help"})
 
 CAREGIVER_REPLY_PRESETS: Tuple[str, ...] = (
@@ -73,6 +55,15 @@ CANONICAL_REQUEST_SCHEMA: Dict[str, Dict[str, Any]] = {
     "No": {"label_en": "No", "label_hi": "नहीं (Nahi)", "priority": "NORMAL", "urgent": False},
     "Family": {"label_en": "Family", "label_hi": "परिवार (Parivar)", "priority": "NORMAL", "urgent": False},
     "Repositioning": {"label_en": "Repositioning", "label_hi": "करवट (Karwat)", "priority": "NORMAL", "urgent": False},
+    "Rest": {"label_en": "Rest", "label_hi": "आराम", "priority": "NORMAL", "urgent": False},
+    "Discomfort": {"label_en": "Discomfort", "label_hi": "बेचैनी", "priority": "NORMAL", "urgent": False},
+    "Caregiver": {"label_en": "Caregiver", "label_hi": "देखभालकर्ता", "priority": "NORMAL", "urgent": False},
+    "Garden": {"label_en": "Garden", "label_hi": "बगीचा", "priority": "NORMAL", "urgent": False},
+    "Outside": {"label_en": "Outside", "label_hi": "बाहर", "priority": "NORMAL", "urgent": False},
+    "Music": {"label_en": "Music", "label_hi": "संगीत", "priority": "NORMAL", "urgent": False},
+    "Television": {"label_en": "Television", "label_hi": "टीवी", "priority": "NORMAL", "urgent": False},
+    "Conversation": {"label_en": "Conversation", "label_hi": "बातचीत", "priority": "NORMAL", "urgent": False},
+    "Sleep": {"label_en": "Sleep", "label_hi": "नींद", "priority": "NORMAL", "urgent": False},
 }
 
 REQUEST_ALIAS_MAP: Dict[str, str] = {
@@ -91,13 +82,24 @@ REQUEST_ALIAS_MAP: Dict[str, str] = {
     "no": "No",
     "family": "Family",
     "repositioning": "Repositioning",
+    "call caregiver": "Caregiver",
 }
+
+
+# Preserve the submitted display name for legacy aliases and bilingual UI labels.
+_REQUEST_DISPLAY_TYPES = {
+    **{label.lower(): label for label in CANONICAL_REQUEST_SCHEMA},
+    **{label.lower(): label for label in SUPPORTED_CAREGIVER_REQUESTS},
+    "call caregiver": "Call Caregiver",
+    "repositioning": "Repositioning",
+}
+EXTENDED_CAREGIVER_REQUESTS: Tuple[str, ...] = tuple(_REQUEST_DISPLAY_TYPES.values())
 
 
 def resolve_canonical_request_type(raw_request_type: str) -> Tuple[str, str]:
     """Return (canonical_type, preserved_display_type) for a supported request or alias."""
     raw_req = " ".join(str(raw_request_type).split())
-    matched = next((r for r in EXTENDED_CAREGIVER_REQUESTS if r.lower() == raw_req.lower()), None)
+    matched = _REQUEST_DISPLAY_TYPES.get(raw_req.lower())
     if matched is not None:
         canonical = REQUEST_ALIAS_MAP.get(matched.lower(), matched)
         return canonical, matched
@@ -728,12 +730,6 @@ class LocalIoTStateStore:
                 acknowledgement_state="PENDING",
                 resolution_state="OPEN",
             )
-            self._seen_request_ids.add(req_id)
-            self._requests.insert(0, rec)
-            self._requests = self._requests[:self.max_requests] + [
-                older for older in self._requests[self.max_requests:]
-                if older.priority == "HIGH" and older.status != RequestStatus.RESOLVED
-            ]
             if self.db_path is not None:
                 with closing(self._connect_sqlite()) as conn, conn:
                     conn.execute(
@@ -767,23 +763,25 @@ class LocalIoTStateStore:
                             rec.resolution_state,
                         ),
                     )
-        # Escalate urgent patient help/pain requests into shared SafetyEventSupervisor cleanly outside lock
-        if canonical_type == "Help":
-            self.supervisor.raise_event(
-                SafetyEventType.HELP_REQUEST,
-                source=source,
-                note=f"Patient request {preserved_type} ({rec.request_id})",
-                simulated=("simulated" in str(source).lower()),
-                now_monotonic_s=ts,
-            )
-        elif canonical_type == "Pain":
-            self.supervisor.raise_event(
-                SafetyEventType.PAIN_REQUEST,
-                source=source,
-                note=f"Patient pain request ({rec.request_id})",
-                simulated=("simulated" in str(source).lower()),
-                now_monotonic_s=ts,
-            )
+            self._seen_request_ids.add(req_id)
+            self._requests.insert(0, rec)
+            self._requests = self._requests[:self.max_requests] + [
+                older for older in self._requests[self.max_requests:]
+                if older.priority == "HIGH" and older.status != RequestStatus.RESOLVED
+            ]
+        # Publication is complete. An alert persistence failure must not cause a resend.
+        if canonical_type in ("Help", "Pain"):
+            event_type = SafetyEventType.HELP_REQUEST if canonical_type == "Help" else SafetyEventType.PAIN_REQUEST
+            try:
+                self.supervisor.raise_event(
+                    event_type,
+                    source=source,
+                    note=f"Patient request {preserved_type} ({rec.request_id})",
+                    simulated=("simulated" in source.lower()),
+                    now_monotonic_s=ts,
+                )
+            except sqlite3.Error:
+                logging.getLogger(__name__).exception("Could not persist the request's safety alert")
         return True, "created", rec
 
     def acknowledge_request_checked(

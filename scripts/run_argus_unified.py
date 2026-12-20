@@ -163,8 +163,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             desktop: Optional[ArgusDesktopApp] = None
 
+            last_telemetry_s = 0.0
+
             def _desktop_step() -> Optional[np.ndarray]:
-                nonlocal hand_eng
+                nonlocal hand_eng, last_telemetry_s
                 if cam is None or not cam_opened or desktop is None:
                     return None
                 t_cap0 = time.perf_counter()
@@ -174,7 +176,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     desktop.set_camera_status("CAMERA OFFLINE / READ FAILED")
                     return None
                 frame_bgr = cf.data
-                desktop.set_camera_status("CAMERA ACTIVE")
+                status = "CAMERA ACTIVE"
                 app.latency_profiler.record("frame_age_ms", max(0.0, (time.monotonic() - cf.timestamp_s) * 1000.0))
                 gaze_lat_ms = 0.0
                 if app.active_section == "DRIVE":
@@ -184,17 +186,21 @@ def main(argv: Optional[list[str]] = None) -> int:
                     pred = hand_eng.process_frame(frame_bgr, timestamp_ms=int(round(cf.timestamp_s * 1000.0)))
                     app.step_drive_hand(pred)
                 elif app.active_section == "ASK" and gaze_ctrl is not None:
+                    revision, targets, confirming = desktop.gaze_input()
                     gstate = gaze_ctrl.process_frame(
                         cf,
-                        targets=list(desktop._card_bounds_norm),
+                        targets=targets,
                         paused=desktop.rest_eyes_paused,
-                        confirming=(desktop.confirmation_target is not None),
+                        confirming=confirming,
                     )
                     gaze_lat_ms = gstate.gaze_latency_ms
-                    desktop.set_gaze_state(gstate)
+                    desktop.set_gaze_state(gstate, revision)
                     if gstate.error:
-                        desktop.set_camera_status(f"GAZE ERROR: {gstate.error}")
-                app.refresh_telemetry(fps=cam.measured_fps, gaze_latency_ms=gaze_lat_ms)
+                        status = f"GAZE ERROR: {gstate.error}"
+                desktop.set_camera_status(status)
+                if time.monotonic() - last_telemetry_s >= 0.5:
+                    last_telemetry_s = time.monotonic()
+                    app.refresh_telemetry(fps=cam.measured_fps, gaze_latency_ms=gaze_lat_ms)
                 return frame_bgr
 
             desktop = ArgusDesktopApp(
@@ -202,6 +208,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 fullscreen=args.fullscreen,
                 camera_step_fn=_desktop_step if (cam is not None and cam_opened) else None,
                 gaze_controller=gaze_ctrl,
+                preview_if_unqualified=args.demo_eye,
             )
             if cam is None:
                 desktop.set_camera_status("NO CAMERA (--no-camera)")
