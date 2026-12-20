@@ -111,6 +111,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--fullscreen", action="store_true", help="Launch desktop UI fullscreen")
     parser.add_argument("--demo-eye", action="store_true", help="Eye Gaze + IoT demo mode (isolated DB + Brave auto-open)")
     parser.add_argument("--demo-hand", action="store_true", help="Hand Gesture + Virtual Mobility demo mode")
+    parser.add_argument("--preview", action="store_true", help="Start in mouse/keyboard UI preview instead of live eye mode")
     args = parser.parse_args(argv)
 
     boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=args.filter_profile))
@@ -208,7 +209,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 fullscreen=args.fullscreen,
                 camera_step_fn=_desktop_step if (cam is not None and cam_opened) else None,
                 gaze_controller=gaze_ctrl,
-                preview_if_unqualified=args.demo_eye,
+                preview_if_unqualified=args.preview,
             )
             if cam is None:
                 desktop.set_camera_status("NO CAMERA (--no-camera)")

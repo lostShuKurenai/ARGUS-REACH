@@ -391,6 +391,12 @@ class ArgusDesktopApp:
         self._activation_key = None
         self._key_release_job = None
         self._tick_job = None
+        self._diagnostics_enabled = False
+        self._diag_signature: Any = None
+        self._diag_items: Tuple[int, ...] = ()
+        self._cursor_render_xy: Optional[Tuple[float, float]] = None
+        self._selection_pulse_until: float = 0.0
+        self._cal_progress_bar: Optional[Tuple[int, int, int, int, int]] = None
         self.nav_canvases: Dict[str, tk.Canvas] = {}
 
         self._build_shell()
@@ -445,10 +451,16 @@ class ArgusDesktopApp:
         nw = max(1, round(src_w * scale))
         nh = max(1, round(src_h * scale))
         resized = raw.resize((nw, nh), Image.Resampling.BILINEAR)
-        backdrop = Image.new("RGB", (max_w, max_h), raw.getpixel((4, 4)))
+        fill_rgb = raw.getpixel((4, 4))
+        backdrop = Image.new("RGB", (max_w, max_h), fill_rgb)
         backdrop.paste(resized, ((max_w - nw) // 2, (max_h - nh) // 2))
-        photo = ImageTk.PhotoImage(backdrop, master=self.root)
-        if len(self._card_photo_cache) >= 24:
+        # Clip cleanly with rounded corners so no sharp rectangular seam shows inside rounded cards
+        mask = Image.new("L", (max_w, max_h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, max_w - 1, max_h - 1), radius=12, fill=255)
+        card_base = Image.new("RGB", (max_w, max_h), bg_hex)
+        composed = Image.composite(backdrop, card_base, mask)
+        photo = ImageTk.PhotoImage(composed, master=self.root)
+        if len(self._card_photo_cache) >= 32:
             self._card_photo_cache.clear()
         self._card_photo_cache[key] = photo
         return photo
@@ -557,6 +569,14 @@ class ArgusDesktopApp:
         self.root.bind("h", lambda _e: self.start_calibration("horizontal"))
         self.root.bind("H", lambda _e: self.start_calibration("horizontal"))
         self.root.bind("4", lambda _e: self._handle_key_4())
+        self.root.bind("d", lambda _e: self._toggle_diagnostics())
+        self.root.bind("D", lambda _e: self._toggle_diagnostics())
+
+    def _toggle_diagnostics(self) -> None:
+        self._diagnostics_enabled = not self._diagnostics_enabled
+        self._diag_signature = None
+        if self.app.active_section == "ASK":
+            self._redraw_ask_canvas()
 
     def _handle_key_4(self) -> None:
         if self.app.active_section == "ASK":
@@ -574,6 +594,8 @@ class ArgusDesktopApp:
     def start_calibration(self, mode: str = "full_16") -> None:
         self.select_section("ASK")
         if self.gaze_controller is not None:
+            self.mouse_preview_four_card = False
+            self._preview_dismissed = True
             self.cancel_confirmation(reason="calibration_started")
             self.gaze_controller.start_calibration(mode)
             self.render_current_section()
@@ -665,8 +687,11 @@ class ArgusDesktopApp:
             status, color = "UI preview · simulation only", pal["status_fg"]
         else:
             status, color = {
-                "ACTIVE": ("Camera active", pal["status_fg"]),
-                "CALIBRATING": ("Calibrating", pal["accent_bright"]),
+                "ACTIVE": ("Tracking active", pal["status_fg"]),
+                "CALIBRATING": ("Calibrating eyes", pal["accent_bright"]),
+                "BLINK_HOLD": ("Blink detected", pal["warn"]),
+                "PAUSED": ("Eyes resting", pal["warn"]),
+                "TRACKING_LOST": ("Tracking lost · look at camera", pal["warn"]),
             }.get(gs.tracking_state, ("Tracking standby", pal["muted"]))
         signature = (status, color, pill_bg, pal["surface"])
         if signature != self._status_signature:
@@ -761,7 +786,8 @@ class ArgusDesktopApp:
         for label, command, width in (
             ("Resume" if self.rest_eyes_paused else "Rest Eyes", self._toggle_rest_eyes, 96),
             ("Calibrate [C]", lambda: self.start_calibration("full_16"), 110),
-            ("Use live mode" if self._previewing() else "4-card preview", self._toggle_mouse_preview, 126),
+            ("Diag [D]", self._toggle_diagnostics, 78),
+            ("Exit preview" if self._previewing() else "4-card preview", self._toggle_mouse_preview, 118),
         ):
             button = self._button(btn_row, label, command, width=width)
             button.pack(side="left", padx=(6, 0))
@@ -873,8 +899,10 @@ class ArgusDesktopApp:
         w, h = c.winfo_width(), c.winfo_height()
         if w < 2 or h < 2:
             return
+        cal_result = (calibration.result_state, calibration.result_message) if calibration else ("", "")
         signature = (w, h, self.theme_name, calibrating, self.rest_eyes_paused, self.confirmation_target,
-                     self.ask_page, self._cards_per_page(), self._interaction_mode(), self.app.settings.language)
+                     self.ask_page, self._cards_per_page(), self._interaction_mode(), self.app.settings.language,
+                     self._diagnostics_enabled, cal_result)
         if signature != self._ask_geometry:
             self._ask_geometry = signature
             self._build_ask_items(c, w, h, calibrating)
@@ -917,12 +945,22 @@ class ArgusDesktopApp:
             c.create_oval(0, 0, 0, 0, fill=pal["accent"], outline="#FFFFFF", width=1, state="hidden"),
         )
         self._cal_items = ()
+        self._cal_progress_bar = None
+        self._diag_items = ()
+        self._diag_signature = None
         if calibrating:
+            _draw_rounded_rect(c, w * .16, 10, w * .84, 128, radius=16, fill=pal["card"], outline=pal["card_border"], width=1)
+            bar_x1, bar_y, bar_x2 = w * 0.24, 104, w * 0.76
+            c.create_line(bar_x1, bar_y, bar_x2, bar_y, fill=pal["card_border"], width=8, capstyle=tk.ROUND)
+            bar_fill = c.create_line(bar_x1, bar_y, bar_x1, bar_y, fill=pal["accent"], width=8, capstyle=tk.ROUND)
+            self._cal_progress_bar = (bar_fill, int(bar_x1), int(bar_y), int(bar_x2), 0)
             self._cal_items = (
                 c.create_text(w / 2, 32, fill=pal["accent_bright"], font=self.font_section),
-                c.create_text(w / 2, 62, fill=pal["text"], font=self.font_sub),
+                c.create_text(w / 2, 58, fill=pal["text"], font=self.font_sub),
+                c.create_text(w / 2, 82, fill=pal["muted"], font=self.font_small),
+                c.create_oval(0, 0, 0, 0, outline=pal["card_border"], width=2),
                 c.create_oval(0, 0, 0, 0, width=4),
-                c.create_oval(0, 0, 0, 0, fill=pal["text"], outline=""),
+                c.create_oval(0, 0, 0, 0, fill=pal["accent"], outline="#FFFFFF", width=2),
             )
         elif self.rest_eyes_paused:
             _draw_rounded_rect(c, w * .18, h * .24, w * .82, h * .76, radius=20, fill=pal["card"], outline=pal["warn"], width=2)
@@ -932,12 +970,20 @@ class ArgusDesktopApp:
             self._build_confirmation(c, w, h)
         else:
             preview = self._previewing()
-            self._preview_button.itemconfigure("caption", text="Use live mode" if preview else "4-card preview")
+            self._preview_button.itemconfigure("caption", text="Exit preview" if preview else "4-card preview")
             dwell_s = self.app.settings.dwell_seconds
-            self._ask_hint.configure(
-                text=("Ready · UI preview, click or keyboard to select" if preview or not self._gaze_layout()
-                      else f"Ready · Dwell on an option for {dwell_s:.1f}s, then confirm")
-            )
+            cal_obj = self.gaze_controller.cal_state if self.gaze_controller else None
+            if cal_obj and cal_obj.result_state in ("FAILED", "REJECTED", "ERROR") and cal_obj.result_message:
+                hint_txt = f"{cal_obj.result_message}  (Press H for Horizontal calibration)"
+            elif cal_obj and cal_obj.result_state == "QUALIFIED" and cal_obj.result_message:
+                hint_txt = f"{cal_obj.result_message}  ·  Dwell {dwell_s:.1f}s to select"
+            elif preview:
+                hint_txt = "UI preview (4 cards) · Click, keyboard, or Exit preview for live camera"
+            elif not self._gaze_layout():
+                hint_txt = "Live camera active · Press Calibrate [C] or [H] to enable gaze selection (or click 1–4)"
+            else:
+                hint_txt = f"Live gaze active · Dwell on a card for {dwell_s:.1f}s, then confirm"
+            self._ask_hint.configure(text=hint_txt)
             gap = 14
             half = (w - gap - 4) / 2
             if self._cards_per_page() == 4:
@@ -962,6 +1008,11 @@ class ArgusDesktopApp:
             # Confirmation accepts a horizontal choice for either calibration mode.
             targets = tuple(StickyTargetRect(r.label, r.x1, 0.0, r.x2, 1.0) for r in targets)
         self._publish_gaze_targets(targets)
+        if self._diagnostics_enabled and not calibrating:
+            dx1, dy1, dx2, dy2 = max(12, w - 350), max(12, h - 188), w - 12, h - 12
+            diag_bg = _draw_rounded_rect(c, dx1, dy1, dx2, dy2, radius=12, fill="#0E1521", outline=pal["accent"], width=1)
+            diag_txt = c.create_text(dx1 + 12, dy1 + 10, anchor="nw", fill="#E2E8F0", font=(self.ui_font_family, 10))
+            self._diag_items = (diag_bg, diag_txt)
         for item in self._cursor:
             c.tag_raise(item)
 
@@ -1046,7 +1097,7 @@ class ArgusDesktopApp:
         img_pad = 6
         img_h = max(48, round(ch * 0.64))
         img_w = max(80, round(cw - 2 * img_pad))
-        photo = self._get_card_photo(label, img_w, img_h, pal["photo_bg"])
+        photo = self._get_card_photo(label, img_w, img_h, pal["card"])
         if photo is not None:
             c.create_image(cx, y1 + img_pad + img_h / 2, image=photo)
         else:
@@ -1094,18 +1145,30 @@ class ArgusDesktopApp:
         gs = self._latest_gaze_state
         pal = self._palette()
         if calibration:
-            title, hint, ring, center = self._cal_items
+            title, hint, meta, halo, ring, center = self._cal_items
             status = (calibration.mode, calibration.stage, calibration.target_index, calibration.target_xy,
                       calibration.total_targets, calibration.status_text, calibration.samples_collected,
-                      calibration.samples_needed, calibration.sampling)
+                      calibration.samples_needed, calibration.sampling, calibration.face_detected,
+                      calibration.lighting_note, calibration.rejection_reason)
             if status != self._cal_signature:
                 self._cal_signature = status
                 x, y = calibration.target_xy[0] * w, calibration.target_xy[1] * h
-                c.itemconfigure(title, text=f"Eye calibration · {calibration.stage} {calibration.target_index + 1}/{calibration.total_targets}")
-                c.itemconfigure(hint, text=f"{calibration.status_text}  ·  {calibration.samples_collected}/{calibration.samples_needed} samples  ·  Esc to cancel")
-                c.coords(ring, x - 26, y - 26, x + 26, y + 26)
-                c.itemconfigure(ring, outline=pal["accent"] if calibration.sampling else pal["warn"])
-                c.coords(center, x - 8, y - 8, x + 8, y + 8)
+                frac = min(1.0, calibration.samples_collected / max(1, calibration.samples_needed))
+                c.itemconfigure(title, text=f"Eye Calibration ({calibration.mode.replace('_', ' ')}) · {calibration.stage} {calibration.target_index + 1}/{calibration.total_targets}")
+                c.itemconfigure(hint, text=f"{calibration.status_text}  ·  {calibration.samples_collected}/{calibration.samples_needed} samples")
+                face_s = "Face visible" if calibration.face_detected else "Look at camera"
+                light_s = f" · {calibration.lighting_note}" if calibration.lighting_note else ""
+                rej_s = f" · Skip: {calibration.rejection_reason}" if calibration.rejection_reason else ""
+                c.itemconfigure(meta, text=f"{face_s}{light_s}{rej_s}  ·  Keep head steady  ·  Esc to cancel")
+                if self._cal_progress_bar is not None:
+                    bar_fill, bx1, by, bx2, _ = self._cal_progress_bar
+                    c.coords(bar_fill, bx1, by, bx1 + max(4, (bx2 - bx1) * frac), by)
+                outer_r = 34 - 12 * frac
+                c.coords(halo, x - 38, y - 38, x + 38, y + 38)
+                c.coords(ring, x - outer_r, y - outer_r, x + outer_r, y + outer_r)
+                c.itemconfigure(ring, outline=pal["lime"] if calibration.sampling else pal["warn"])
+                c.coords(center, x - 7, y - 7, x + 7, y + 7)
+                c.itemconfigure(center, fill=pal["lime"] if calibration.sampling else pal["accent"])
             return
         gaze_enabled = bool(self._gaze_layout()) and not self._previewing()
         focused = (gs.active_target if gaze_enabled else None) or self._keyboard_card
@@ -1133,23 +1196,86 @@ class ArgusDesktopApp:
             value = f"Confirmation expires automatically in {seconds}s."
             if c.itemcget(self._countdown, "text") != value:
                 c.itemconfigure(self._countdown, text=value)
+
+        now_m = time.monotonic()
         xy = gs.visual_xy or gs.filtered_xy
+        show_live_cursor = (
+            not self._previewing()
+            and not self.rest_eyes_paused
+            and not self.app.settings.minimal_cursor
+            and bool(self._cards)
+            and gs.tracking_state == "ACTIVE"
+            and xy is not None
+        )
+        if show_live_cursor and xy is not None:
+            if self._cursor_render_xy is None:
+                self._cursor_render_xy = xy
+            else:
+                dx = xy[0] - self._cursor_render_xy[0]
+                dy = xy[1] - self._cursor_render_xy[1]
+                alpha = 1.0 if math.hypot(dx, dy) > 0.18 else 0.62
+                self._cursor_render_xy = (
+                    self._cursor_render_xy[0] + alpha * dx,
+                    self._cursor_render_xy[1] + alpha * dy,
+                )
+            render_xy = self._cursor_render_xy
+        else:
+            self._cursor_render_xy = None
+            render_xy = None
+
         dwell_pct = round(gs.dwell_progress, 2) if gaze_enabled and gs.active_target else 0.0
-        cur_sig = (xy, dwell_pct) if gaze_enabled and self._cards and gs.tracking_state == "ACTIVE" and not self.app.settings.minimal_cursor else None
+        pulsing = now_m < self._selection_pulse_until
+        cur_sig = (
+            (round(render_xy[0], 4), round(render_xy[1], 4)) if render_xy else None,
+            dwell_pct,
+            gaze_enabled,
+            pulsing,
+        ) if show_live_cursor else None
         if cur_sig != self._cursor_xy:
             self._cursor_xy = cur_sig
             ring_out, ring_fill_arc, center_dot = self._cursor
-            if cur_sig and xy:
-                gx, gy = xy[0] * w, xy[1] * h
-                c.coords(ring_out, gx - 18, gy - 18, gx + 18, gy + 18)
+            if cur_sig and render_xy:
+                gx, gy = render_xy[0] * w, render_xy[1] * h
+                r_out = 24 if pulsing else (20 if dwell_pct > 0 else (18 if gaze_enabled else 14))
+                c.coords(ring_out, gx - r_out, gy - r_out, gx + r_out, gy + r_out)
+                c.itemconfigure(
+                    ring_out,
+                    outline=(pal["lime"] if pulsing else ("#145E58" if gaze_enabled else "#38BDF8")),
+                    width=3 if gaze_enabled else 2,
+                    state="normal",
+                )
                 c.coords(ring_fill_arc, gx - 16, gy - 16, gx + 16, gy + 16)
-                c.itemconfigure(ring_fill_arc, extent=-359.0 * dwell_pct if dwell_pct > 0 else 0, state="normal" if dwell_pct > 0 else "hidden")
-                c.coords(center_dot, gx - 4, gy - 4, gx + 4, gy + 4)
-                c.itemconfigure(ring_out, state="normal")
-                c.itemconfigure(center_dot, state="normal")
+                c.itemconfigure(
+                    ring_fill_arc,
+                    extent=-359.0 * dwell_pct if dwell_pct > 0 else 0,
+                    state="normal" if dwell_pct > 0 else "hidden",
+                )
+                r_dot = 6 if pulsing else (4 if gaze_enabled else 3)
+                c.coords(center_dot, gx - r_dot, gy - r_dot, gx + r_dot, gy + r_dot)
+                c.itemconfigure(center_dot, fill=pal["lime"] if pulsing else pal["accent"], state="normal")
             else:
                 for item in self._cursor:
                     c.itemconfigure(item, state="hidden")
+
+        if self._diagnostics_enabled and self._diag_items:
+            _bg, diag_txt = self._diag_items
+            lat = self.app.latency_profiler.summary()
+            age_ms = lat.get("frame_age_ms", {}).get("median_ms", 0.0)
+            cal_sum = self.gaze_controller.cal_state.last_summary if self.gaze_controller else "None"
+            g_xy = f"({gs.filtered_xy[0]:.2f}, {gs.filtered_xy[1]:.2f})" if gs.filtered_xy else "--"
+            fail_s = gs.failure_reason or (self.gaze_controller.last_failure_reason if self.gaze_controller else "") or "none"
+            diag_lines = (
+                f"FPS {self.app.telemetry.fps:.1f}  |  Gaze {gs.gaze_latency_ms:.1f}ms  |  Age {age_ms:.1f}ms",
+                f"State: {gs.tracking_state}  |  Face: {gs.face_detected}  |  Conf: {gs.confidence:.2f}",
+                f"Profile: {cal_sum[:32]}",
+                f"Mode: {self._interaction_mode()}  |  Filter: {self.app.settings.filter_profile}",
+                f"GazeXY: {g_xy}  |  Focus: {gs.active_target or '-'} ({dwell_pct * 100:.0f}%)",
+                f"Last skip/fail: {fail_s}",
+            )
+            diag_sig = "\n".join(diag_lines)
+            if diag_sig != self._diag_signature:
+                self._diag_signature = diag_sig
+                c.itemconfigure(diag_txt, text=diag_sig)
 
     def compute_card_rects(self) -> List[StickyTargetRect]:
         """Return the actual rendered Canvas bounds."""
@@ -1186,6 +1312,7 @@ class ArgusDesktopApp:
             return
         if label in ("Next", "Previous"):
             if source == "gaze":
+                self._selection_pulse_until = time.monotonic() + 0.30
                 self._require_release(label)
             self._step_page(1 if label == "Next" else -1)
             return
@@ -1209,6 +1336,7 @@ class ArgusDesktopApp:
             return
         self.app.ask_feedback = ""
         if source == "gaze":
+            self._selection_pulse_until = time.monotonic() + 0.30
             self._require_release(label, horizontal=True)
         self.confirmation_target = label
         self._confirmation_source = source
@@ -1235,6 +1363,8 @@ class ArgusDesktopApp:
         self.confirmation_target = None
         self.app.patient_ui.pending_confirm_label = None
         self._keyboard_card = None
+        if source == "gaze":
+            self._selection_pulse_until = time.monotonic() + 0.35
         self._require_release("Confirm" if source == "gaze" else "", horizontal=True)
         self._reset_ask_dwell()
         self._redraw_ask_canvas()
@@ -1284,6 +1414,8 @@ class ArgusDesktopApp:
         c.create_text(width / 2, height / 2, text=text, font=self.font_small, fill=fg, tags=("caption",))
         for key in ("<Button-1>", "<Return>", "<space>"):
             c.bind(key, lambda _e: (command(), "break")[1])
+        c.bind("<Enter>", lambda _e: c.itemconfigure(shape, outline=pal["accent"], width=2))
+        c.bind("<Leave>", lambda _e: c.itemconfigure(shape, outline=border, width=1))
         c.bind("<FocusIn>", lambda _e: c.itemconfigure(shape, outline=pal["accent_bright"], width=2))
         c.bind("<FocusOut>", lambda _e: c.itemconfigure(shape, outline=border, width=1))
         return c

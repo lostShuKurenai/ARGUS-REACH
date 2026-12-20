@@ -47,6 +47,17 @@ class CalibrationUIState:
     samples_needed: int = 8
     status_text: str = ""
     last_summary: str = "Uncalibrated (SIMULATION ONLY)"
+    face_detected: bool = False
+    eye_state_text: str = "unknown"
+    lighting_note: str = ""
+    rejection_reason: str = ""
+    result_state: str = ""  # "", "QUALIFIED", "FAILED", "REJECTED", "ERROR"
+    result_mode: str = ""
+    result_rmse: float = 0.0
+    result_horizontal_acc: float = 0.0
+    result_quadrant_acc: float = 0.0
+    result_weak_regions: Tuple[str, ...] = ()
+    result_message: str = ""
 
 
 @dataclass
@@ -64,6 +75,7 @@ class LiveGazeFrameState:
     trigger_label: Optional[str] = None
     gaze_latency_ms: float = 0.0
     error: Optional[str] = None
+    failure_reason: Optional[str] = None
 
 
 class LiveGazeController:
@@ -104,6 +116,7 @@ class LiveGazeController:
         self._cur_target_samples: int = 0
         self._target_reject_count: int = 0
         self._target_started_s: float = 0.0
+        self.last_failure_reason: str = ""
 
         self._dwell_target: Optional[str] = None
         self._dwell_elapsed_s: float = 0.0
@@ -178,7 +191,14 @@ class LiveGazeController:
             self.app.select_ask_layout("reach3")
         elif "reach_horizontal" in qualified_layouts:
             self.app.select_ask_layout("reach_horizontal")
+        self.app.gaze_boundary.reset()
+        self.app.sticky_focus.reset()
+        self.reset_dwell()
         self.cal_state.last_summary = f"{rec_mode} (RMSE={rmse:.4f})"
+
+    def dismiss_calibration_result(self) -> None:
+        self.cal_state.result_state = ""
+        self.cal_state.result_message = ""
 
     def start_calibration(self, mode: str = "full_16") -> None:
         """Start genuine live calibration in the patient Canvas coordinate system."""
@@ -223,9 +243,15 @@ class LiveGazeController:
             samples_needed=needed,
             status_text=f"Look at target 1/{len(self._fit_targets)} (FIT)",
             last_summary=self.cal_state.last_summary,
+            face_detected=False,
+            eye_state_text="open",
+            lighting_note="",
+            rejection_reason="",
+            result_state="",
+            result_message="",
         )
         now = time.monotonic()
-        self._settle_until_s = now + 0.75
+        self._settle_until_s = now + 0.85
         self._next_sample_s = self._settle_until_s
         self._cur_target_samples = 0
         self._target_reject_count = 0
@@ -269,10 +295,19 @@ class LiveGazeController:
             self.app.gaze_boundary.reset()
             self.app.sticky_focus.update(valid=False, timestamp_s=cf.timestamp_s, raw_xy=None, calibrated_xy=None, filtered_xy=None, targets=())
             self.reset_dwell()
+            self.last_failure_reason = "face_not_detected"
             if self.cal_state.active:
                 self.cal_state.sampling = False
-                self.cal_state.status_text = "Face not detected — look toward camera"
-            return LiveGazeFrameState(face_detected=False, eyes_open=False, tracking_state="TRACKING_LOST", gaze_latency_ms=lm_res.inference_latency_ms)
+                self.cal_state.face_detected = False
+                self.cal_state.eye_state_text = "not_visible"
+                self.cal_state.status_text = "Face not detected — center face in front of camera"
+            return LiveGazeFrameState(
+                face_detected=False,
+                eyes_open=False,
+                tracking_state="TRACKING_LOST",
+                gaze_latency_ms=lm_res.inference_latency_ms,
+                failure_reason=self.last_failure_reason,
+            )
 
         eye_m = self.blink_detector.update_from_face_result(lm_res, cf.timestamp_s)
         eye_state = eye_m.state if eye_m.state != EyeState.UNKNOWN else EyeState.OPEN
@@ -293,13 +328,28 @@ class LiveGazeController:
             self.app.gaze_boundary.reset()
             self.app.sticky_focus.update(valid=False, timestamp_s=cf.timestamp_s, raw_xy=None, calibrated_xy=None, filtered_xy=None, targets=())
             self.reset_dwell()
+            self.last_failure_reason = f"eyes_{eye_state.value}"
             if self.cal_state.active:
                 self.cal_state.sampling = False
-                self.cal_state.status_text = f"Waiting for open eyes ({eye_state.value})..."
-            return LiveGazeFrameState(face_detected=True, eyes_open=False, tracking_state="BLINK_HOLD", confidence=g_res.confidence, gaze_latency_ms=g_res.inference_latency_ms)
+                self.cal_state.face_detected = True
+                self.cal_state.eye_state_text = str(eye_state.value)
+                self.cal_state.status_text = f"Hold eyes open ({eye_state.value})..."
+            return LiveGazeFrameState(
+                face_detected=True,
+                eyes_open=False,
+                tracking_state="BLINK_HOLD",
+                confidence=g_res.confidence,
+                gaze_latency_ms=g_res.inference_latency_ms,
+                failure_reason=self.last_failure_reason,
+            )
 
         # Calibration step takes priority when active
         if self.cal_state.active:
+            self.cal_state.face_detected = True
+            self.cal_state.eye_state_text = str(eye_state.value)
+            if cf.data is not None:
+                mean_luma = float(np.mean(cf.data[::16, ::16]))
+                self.cal_state.lighting_note = "Low light — brighten face" if mean_luma < 45.0 else "Lighting OK"
             self._step_calibration(feat, lm_res, eye_state)
             return LiveGazeFrameState(
                 face_detected=True,
@@ -338,6 +388,7 @@ class LiveGazeController:
         if fx is None or fy is None or paused:
             self.app.sticky_focus.update(valid=False, timestamp_s=cf.timestamp_s, raw_xy=raw_xy, calibrated_xy=cal_xy, filtered_xy=None, targets=())
             self.reset_dwell()
+            self.last_failure_reason = "paused" if paused else "gaze_filtered_or_outlier"
             return LiveGazeFrameState(
                 face_detected=True,
                 eyes_open=True,
@@ -346,6 +397,7 @@ class LiveGazeController:
                 raw_xy=raw_xy,
                 calibrated_xy=cal_xy,
                 gaze_latency_ms=lm_res.inference_latency_ms + g_res.inference_latency_ms,
+                failure_reason=self.last_failure_reason,
             )
 
         t_i0 = time.perf_counter()
@@ -421,6 +473,7 @@ class LiveGazeController:
             duplicate_eps=0.001,
         )
         if not ok_q or vec_c is None:
+            self.cal_state.rejection_reason = str(reason)
             self._target_reject_count += 1
             if self._target_reject_count >= 25 or (now - self._target_started_s) > 12.0:
                 self._prev_vec = None
@@ -430,9 +483,11 @@ class LiveGazeController:
                 self._next_sample_s = self._settle_until_s
                 self.cal_state.status_text = f"Retrying target ({reason}) — keep head steady"
             else:
-                self.cal_state.status_text = f"Collecting {self.cal_state.target_label} (skip: {reason})"
+                self.cal_state.status_text = f"Hold steady on {self.cal_state.target_label} (skip: {reason})"
                 self._next_sample_s = now + 0.05
             return
+
+        self.cal_state.rejection_reason = ""
 
         self._target_reject_count = 0
         self._prev_vec = vec_c
@@ -469,7 +524,7 @@ class LiveGazeController:
             self._cur_target_samples = 0
             self.cal_state.samples_collected = 0
             self.cal_state.sampling = False
-            self._settle_until_s = now + 0.65
+            self._settle_until_s = now + 0.80
             self._next_sample_s = self._settle_until_s
             return
         if self.cal_state.stage == "FIT":
@@ -481,13 +536,14 @@ class LiveGazeController:
             self._cur_target_samples = 0
             self.cal_state.samples_collected = 0
             self.cal_state.sampling = False
-            self._settle_until_s = now + 0.75
+            self._settle_until_s = now + 0.85
             self._next_sample_s = self._settle_until_s
             return
         self._finalize_calibration()
 
     def _finalize_calibration(self) -> None:
         self.cal_state.active = False
+        self.cal_state.sampling = False
         try:
             X_fit = np.asarray(self._fit_feats, dtype=np.float32)
             Y_fit = np.asarray(self._fit_xy, dtype=np.float32)
@@ -496,6 +552,8 @@ class LiveGazeController:
             if len(X_fit) < 4 or len(X_val) < 2:
                 self.cal_state.last_summary = "FAILED (insufficient_samples)"
                 self.cal_state.status_text = "Calibration rejected: insufficient samples"
+                self.cal_state.result_state = "REJECTED"
+                self.cal_state.result_message = "Too few valid samples were captured. Retry in steady lighting."
                 return
 
             unique_fit_targets = len({(round(float(x), 3), round(float(y), 3)) for x, y in Y_fit})
@@ -514,9 +572,14 @@ class LiveGazeController:
                     expected_screen_geometry=self.screen_geometry,
                 )
                 reason_str = ", ".join(div_reasons)
-                self.cal_state.last_summary = f"REJECTED ({reason_str})"
                 self.cal_state.status_text = f"Calibration rejected: {reason_str}"
-                if retained is None:
+                self.cal_state.result_state = "REJECTED"
+                self.cal_state.result_message = f"Eye-movement diversity check failed ({reason_str})."
+                if retained is not None:
+                    self._apply_loaded_profile(retained)
+                    self.cal_state.result_message += " Kept previous verified calibration."
+                else:
+                    self.cal_state.last_summary = f"REJECTED ({reason_str})"
                     self.app.set_gaze_qualification(qualified=False, layouts=())
                 return
 
@@ -551,9 +614,18 @@ class LiveGazeController:
                     expected_checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
                     expected_screen_geometry=self.screen_geometry,
                 )
-                self.cal_state.last_summary = f"FAILED ({health.reason}; RMSE={metrics.screen_rmse_norm:.3f})"
                 self.cal_state.status_text = f"Calibration failed: {health.reason}"
-                if retained is None:
+                self.cal_state.result_state = "FAILED"
+                self.cal_state.result_rmse = float(metrics.screen_rmse_norm)
+                self.cal_state.result_horizontal_acc = float(layout_matrix["horizontal_accuracy"])
+                self.cal_state.result_quadrant_acc = float(layout_matrix["quadrant_accuracy"])
+                self.cal_state.result_weak_regions = tuple(layout_matrix.get("weak_regions") or ())
+                self.cal_state.result_message = f"Degenerate mapping ({health.reason}; RMSE={metrics.screen_rmse_norm:.3f})."
+                if retained is not None:
+                    self._apply_loaded_profile(retained)
+                    self.cal_state.result_message += " Kept previous verified calibration."
+                else:
+                    self.cal_state.last_summary = f"FAILED ({health.reason}; RMSE={metrics.screen_rmse_norm:.3f})"
                     self.app.set_gaze_qualification(qualified=False, layouts=())
                 return
 
@@ -562,6 +634,42 @@ class LiveGazeController:
                 rec_mode = "HORIZONTAL_ONLY"
             elif rec_mode == "DIAGNOSTIC_ONLY" and layout_matrix["focus4_approved"]:
                 rec_mode = "DISCRETE_4_QUADRANT"
+
+            qualified_any = bool(
+                layout_matrix["horizontal2_approved"]
+                or layout_matrix["focus4_approved"]
+                or rec_mode in ("HORIZONTAL_ONLY", "DISCRETE_4_QUADRANT", "CONTINUOUS_CURSOR")
+            )
+            self.cal_state.result_mode = rec_mode
+            self.cal_state.result_rmse = float(metrics.screen_rmse_norm)
+            self.cal_state.result_horizontal_acc = float(layout_matrix["horizontal_accuracy"])
+            self.cal_state.result_quadrant_acc = float(layout_matrix["quadrant_accuracy"])
+            self.cal_state.result_weak_regions = tuple(layout_matrix.get("weak_regions") or ())
+
+            if not qualified_any:
+                retained = retain_previous_if_valid(
+                    self.loaded_profile,
+                    expected_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
+                    expected_camera_signature=self.camera_signature,
+                    expected_checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
+                    expected_screen_geometry=self.screen_geometry,
+                )
+                self.cal_state.result_state = "FAILED"
+                weak_s = ", ".join(self.cal_state.result_weak_regions) or "all regions"
+                self.cal_state.result_message = (
+                    f"Validation below gate (RMSE {metrics.screen_rmse_norm:.3f}, "
+                    f"Horiz {layout_matrix['horizontal_accuracy']:.0%}, Quad {layout_matrix['quadrant_accuracy']:.0%}; "
+                    f"weak: {weak_s})."
+                )
+                self.cal_state.status_text = self.cal_state.result_message
+                if retained is not None:
+                    self._apply_loaded_profile(retained)
+                    self.cal_state.result_message += " Kept previous verified calibration."
+                else:
+                    self.calibrator = cal  # Diagnostic cursor remains visible even when selection is gated
+                    self.cal_state.last_summary = f"{rec_mode} (RMSE={metrics.screen_rmse_norm:.4f})"
+                    self.app.set_gaze_qualification(qualified=False, layouts=())
+                return
 
             dest = self.registry.save_profile(
                 cal,
@@ -590,7 +698,14 @@ class LiveGazeController:
             )
             if loaded is not None:
                 self._apply_loaded_profile(loaded)
+            self.cal_state.result_state = "QUALIFIED"
+            self.cal_state.result_message = (
+                f"Calibration ready · {rec_mode} (RMSE {metrics.screen_rmse_norm:.3f}, "
+                f"Horiz {layout_matrix['horizontal_accuracy']:.0%}, Quad {layout_matrix['quadrant_accuracy']:.0%})"
+            )
             self.cal_state.status_text = f"Calibration saved: {dest.name} -> {rec_mode}"
         except Exception as exc:
             self.cal_state.last_summary = f"ERROR ({type(exc).__name__})"
+            self.cal_state.result_state = "ERROR"
+            self.cal_state.result_message = f"Calibration error: {type(exc).__name__}: {exc}"
             self.cal_state.status_text = f"Calibration error: {exc}"

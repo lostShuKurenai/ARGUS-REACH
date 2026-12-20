@@ -121,7 +121,16 @@ def retain_previous_if_valid(
     """Retain a verified previous calibration if the new attempt failed and compatibility holds."""
     if not previous_profile:
         return None
-    if not previous_profile.get("approved", False):
+    approvals = previous_profile.get("layout_approvals") or {}
+    rec_mode = str(previous_profile.get("recommended_mode", ""))
+    approved = bool(
+        previous_profile.get("approved")
+        or approvals.get("horizontal2_approved")
+        or approvals.get("focus4_approved")
+        or approvals.get("continuous_2d_approved")
+        or rec_mode in ("HORIZONTAL_ONLY", "DISCRETE_4_QUADRANT", "CONTINUOUS_CURSOR")
+    )
+    if not approved:
         return None
     if previous_profile.get("gaze_backend") != expected_backend:
         return None

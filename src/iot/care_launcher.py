@@ -44,8 +44,10 @@ def open_url_in_brave_once(url: str) -> Tuple[bool, str]:
     try:
         subprocess.Popen(
             [exe, "--new-window", url],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            close_fds=True,
             start_new_session=True,
         )
         return True, f"Opened Caregiver dashboard in Brave ({Path(exe).name}): {url}"
