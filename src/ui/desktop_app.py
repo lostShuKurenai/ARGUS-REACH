@@ -378,6 +378,7 @@ class ArgusDesktopApp:
         self._gaze_release_rect: Optional[StickyTargetRect] = None
         self._gaze_trigger: Optional[str] = None
         self.mouse_preview_four_card = False
+        self.diagnostic_2d_mode = False
         self._preview_if_unqualified = preview_if_unqualified
         self._preview_dismissed = False
         self._keyboard_card: Optional[str] = None
@@ -578,6 +579,8 @@ class ArgusDesktopApp:
         self.root.bind("4", lambda _e: self._handle_key_4())
         self.root.bind("d", lambda _e: self._toggle_diagnostics())
         self.root.bind("D", lambda _e: self._toggle_diagnostics())
+        self.root.bind("t", lambda _e: self._toggle_diagnostic_2d())
+        self.root.bind("T", lambda _e: self._toggle_diagnostic_2d())
 
     def _toggle_diagnostics(self) -> None:
         self._diagnostics_enabled = not self._diagnostics_enabled
@@ -610,7 +613,9 @@ class ArgusDesktopApp:
         self.select_section("ASK")
         if self.gaze_controller is not None:
             self.mouse_preview_four_card = False
+            self.diagnostic_2d_mode = False
             self._preview_dismissed = True
+            self.gaze_controller.set_diagnostic_2d_mode(False)
             self._reset_guided_stage()
             self.cancel_confirmation(reason="calibration_started")
             self.gaze_controller.start_calibration(mode)
@@ -639,6 +644,10 @@ class ArgusDesktopApp:
         if section != self.app.active_section:
             self.cancel_confirmation(reason="section_change")
             self._reset_guided_stage()
+            if self.diagnostic_2d_mode:
+                self.diagnostic_2d_mode = False
+                if self.gaze_controller is not None:
+                    self.gaze_controller.set_diagnostic_2d_mode(False)
             self._drive_armed = False
             self._drive_sample = None
         self.app.switch_section(section)
@@ -675,9 +684,11 @@ class ArgusDesktopApp:
         )
 
     def _cards_per_page(self) -> int:
-        return 4 if self._previewing() or self._gaze_layout() in ("reach3", "focus4", "continuous", "guided4") else 2
+        return 4 if self.diagnostic_2d_mode or self._previewing() or self._gaze_layout() in ("reach3", "focus4", "continuous", "guided4") else 2
 
     def _interaction_mode(self) -> str:
+        if self.diagnostic_2d_mode:
+            return "Diagnostic 2D Test (No Dispatch)"
         if self._previewing():
             return "UI Preview (Mouse/KB Only)"
         _eff, kind, _reason = self.app.effective_ask_layout()
@@ -707,6 +718,8 @@ class ArgusDesktopApp:
             status, color = "Eye tracking standby", pal["muted"]
         elif self.rest_eyes_paused:
             status, color = "Eyes resting", pal["warn"]
+        elif self.diagnostic_2d_mode:
+            status, color = "Diagnostic 2D · No Dispatch", pal["warn"]
         elif self._previewing():
             status, color = "UI Preview · Mouse/KB Only", pal["status_fg"]
         else:
@@ -897,6 +910,8 @@ class ArgusDesktopApp:
     def gaze_input(self) -> Tuple[int, Tuple[StickyTargetRect, ...], bool]:
         """Snapshot the rendered target geometry for a camera worker frame."""
         with self._gaze_lock:
+            if self.diagnostic_2d_mode:
+                return self._gaze_revision, (), False
             targets = self._gaze_targets if self._gaze_release_rect is None else ()
             return self._gaze_revision, targets, self._gaze_confirmation is not None
 
@@ -1034,6 +1049,8 @@ class ArgusDesktopApp:
                     hint_txt = f"Guided 4-Card (Step 1/2) · Look LEFT for {guided_labels[0]}/{guided_labels[1]} · Look RIGHT for {guided_labels[2]}/{guided_labels[3]}"
             elif cal_obj and cal_obj.result_state == "QUALIFIED" and cal_obj.result_message:
                 hint_txt = f"{cal_obj.result_message}  ·  Dwell {dwell_s:.1f}s to select"
+            elif self.diagnostic_2d_mode:
+                hint_txt = "DIAGNOSTIC 2D TEST ONLY · Unconstrained X/Y · Dwell & dispatch disabled · Press [T] to exit"
             elif preview:
                 hint_txt = "UI Preview (Mouse/KB Only) · Click, keyboard, or Exit UI Preview for live gaze"
             elif not eff_lay:
@@ -1043,7 +1060,7 @@ class ArgusDesktopApp:
             self._ask_hint.configure(text=hint_txt)
         targets: Tuple[StickyTargetRect, ...] = ()
         eff_lay = self._gaze_layout()
-        if eff_lay and not self._previewing():
+        if eff_lay and not self._previewing() and not self.diagnostic_2d_mode:
             if self.confirmation_target:
                 targets = tuple(StickyTargetRect(r.label, r.x1, 0.0, r.x2, 1.0) for r in self._card_bounds_norm)
             elif eff_lay == "guided4" and len(self._card_bounds_norm) == 4:
@@ -1330,9 +1347,9 @@ class ArgusDesktopApp:
                 c.itemconfigure(self._countdown, text=value)
 
         now_m = time.monotonic()
-        xy = gs.visual_xy or gs.filtered_xy
+        xy = (gs.unconstrained_filtered_xy or gs.filtered_xy) if self.diagnostic_2d_mode else (gs.visual_xy or gs.filtered_xy)
         show_live_cursor = (
-            not self._previewing()
+            (not self._previewing() or self.diagnostic_2d_mode)
             and not self.rest_eyes_paused
             and not self.app.settings.minimal_cursor
             and bool(self._cards)
@@ -1444,7 +1461,7 @@ class ArgusDesktopApp:
         self._ask_canvas.focus_set()
 
     def begin_confirmation(self, label: str, *, source: str = "ui_click") -> None:
-        if source == "gaze" and (self._previewing() or not self._gaze_layout()):
+        if source == "gaze" and (self.diagnostic_2d_mode or self._previewing() or not self._gaze_layout()):
             return
         self._reset_guided_stage()
         if label in ("Next", "Previous"):
@@ -2017,6 +2034,7 @@ class ArgusDesktopApp:
         opt_row(p30, (
             ("4-Card [4]", lambda: self.start_calibration("four_target"), False),
             ("Horiz [H]", lambda: self.start_calibration("horizontal"), False),
+            ("2D Test [T]", self._toggle_diagnostic_2d, self.diagnostic_2d_mode),
             ("Diag [D]", self._toggle_diagnostics, self._diagnostics_enabled),
         ))
         opt_row(p30, tuple(
@@ -2081,9 +2099,30 @@ class ArgusDesktopApp:
 
     def _toggle_mouse_preview(self) -> None:
         self.mouse_preview_four_card = not self._previewing()
+        if self.mouse_preview_four_card and self.diagnostic_2d_mode:
+            self.diagnostic_2d_mode = False
+            if self.gaze_controller is not None:
+                self.gaze_controller.set_diagnostic_2d_mode(False)
         self._preview_dismissed = True
         self.ask_page = 0
         self.cancel_confirmation(reason="mode_change")
+        self.render_current_section()
+        if self._ask_canvas is not None:
+            self._ask_canvas.focus_set()
+
+    def _toggle_diagnostic_2d(self) -> None:
+        self.diagnostic_2d_mode = not self.diagnostic_2d_mode
+        if self.diagnostic_2d_mode:
+            self.mouse_preview_four_card = False
+            self._preview_dismissed = True
+            self._diagnostics_enabled = True
+            self._diag_signature = None
+        if self.gaze_controller is not None:
+            self.gaze_controller.set_diagnostic_2d_mode(self.diagnostic_2d_mode)
+        self.cancel_confirmation(reason="diagnostic_2d_mode")
+        self._reset_guided_stage()
+        if self.app.active_section != "ASK" and self.diagnostic_2d_mode:
+            self.app.switch_section("ASK")
         self.render_current_section()
         if self._ask_canvas is not None:
             self._ask_canvas.focus_set()
@@ -2166,7 +2205,7 @@ class ArgusDesktopApp:
                 if self._gaze_layout() == "guided4" and self._guided_stage == 2 and self.confirmation_target is None:
                     if gs.tracking_state == "TRACKING_LOST" or (now - self._guided_stage2_started_s) >= 12.0:
                         self._reset_guided_stage()
-                if trigger and not self.rest_eyes_paused and not calibrating and self._gaze_layout() and not self._previewing():
+                if trigger and not self.diagnostic_2d_mode and not self.rest_eyes_paused and not calibrating and self._gaze_layout() and not self._previewing():
                     if self.confirmation_target is None and trigger in ("__ROW_TOP__", "__ROW_BOTTOM__"):
                         self._guided_row = 0 if trigger == "__ROW_TOP__" else 1
                         self._guided_stage = 2

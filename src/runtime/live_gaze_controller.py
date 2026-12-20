@@ -136,6 +136,15 @@ class LiveGazeController:
         self._dwell_elapsed_s: float = 0.0
         self._last_dwell_ts_s: Optional[float] = None
         self._release_required_from: Optional[str] = None
+        self.diagnostic_2d_mode: bool = False
+
+    def set_diagnostic_2d_mode(self, enabled: bool) -> bool:
+        """Enable or disable temporary non-dispatching unconstrained 2D diagnostic mode."""
+        self.diagnostic_2d_mode = bool(enabled)
+        self.app.gaze_boundary.reset()
+        self.app.sticky_focus.reset()
+        self.reset_dwell()
+        return self.diagnostic_2d_mode
 
     def initialize(self) -> bool:
         """Initialize MediaPipe FaceLandmarker + GazeNet V4 ONNX and load compatible calibration."""
@@ -408,7 +417,13 @@ class LiveGazeController:
         t_flt0 = time.perf_counter()
         if self.app.gaze_boundary.filter_profile != self.app.settings.filter_profile:
             self.app.gaze_boundary.set_filter_profile(self.app.settings.filter_profile)
-        horiz_lock = self.app.settings.active_layout in ("reach_horizontal", "horizontal2", "guided4")
+        horiz_lock = (not self.diagnostic_2d_mode) and (
+            self.app.settings.active_layout in ("reach_horizontal", "horizontal2", "guided4")
+        )
+        if horiz_lock != self.app.gaze_boundary.config.horizontal_only:
+            self.app.gaze_boundary.reset()
+            self.app.sticky_focus.reset()
+            self.reset_dwell()
         self.app.gaze_boundary.config = type(self.app.gaze_boundary.config)(
             filter_profile=self.app.gaze_boundary.filter_profile,
             clamp_bounds=self.app.gaze_boundary.config.clamp_bounds,
@@ -437,13 +452,14 @@ class LiveGazeController:
             )
 
         t_i0 = time.perf_counter()
+        eff_targets = () if self.diagnostic_2d_mode else targets
         snap = self.app.sticky_focus.update(
             valid=True,
             timestamp_s=cf.timestamp_s,
             raw_xy=raw_xy,
             calibrated_xy=cal_xy,
             filtered_xy=(fx, fy),
-            targets=targets,
+            targets=eff_targets,
         )
         self.app.latency_profiler.record("target_interaction_ms", (time.perf_counter() - t_i0) * 1000.0)
 
@@ -457,7 +473,7 @@ class LiveGazeController:
         dt = 0.033 if self._last_dwell_ts_s is None else max(0.0, min(0.20, cf.timestamp_s - self._last_dwell_ts_s))
         self._last_dwell_ts_s = cf.timestamp_s
 
-        if snap.active_target is not None and (not confirming or self._release_required_from is None):
+        if (not self.diagnostic_2d_mode) and snap.active_target is not None and (not confirming or self._release_required_from is None):
             if snap.active_target == self._dwell_target:
                 self._dwell_elapsed_s += dt
             else:
@@ -768,6 +784,8 @@ class LiveGazeController:
                 preprocessing_version=V4_PREPROCESSING,
             )
             if loaded is not None:
+                if self.cal_state.mode in ("four_target", "full_16") and layout_matrix.get("focus4_approved") and self.app.settings.requested_layout == "guided4":
+                    self.app.settings.requested_layout = "reach3"
                 self._apply_loaded_profile(loaded)
             self.cal_state.result_state = "QUALIFIED"
             self.cal_state.result_message = (

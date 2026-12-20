@@ -370,6 +370,8 @@ class ArgusUnifiedApp:
 
     def sync_effective_layout(self) -> Tuple[str, str, str]:
         """Align PatientCommunicationController & settings.active_layout with effective qualified mode."""
+        prev_layout = self.settings.active_layout
+        prev_horiz = bool(self.gaze_boundary.config.horizontal_only)
         eff, kind, reason = self.effective_ask_layout()
         if eff in ("reach3", "focus4", "reach_horizontal", "continuous"):
             self.patient_ui.set_layout_mode(eff)
@@ -379,6 +381,17 @@ class ArgusUnifiedApp:
             self.settings.active_layout = "guided4"
         else:
             self.settings.active_layout = "reach_horizontal" if self.settings.gaze_qualified else "reach3"
+        new_horiz = self.settings.active_layout in ("reach_horizontal", "horizontal2", "guided4")
+        self.gaze_boundary.config = GazeStabilizationConfig(
+            filter_profile=self.gaze_boundary.filter_profile,
+            clamp_bounds=self.gaze_boundary.config.clamp_bounds,
+            horizontal_only=new_horiz,
+            allow_gaze_selection=self.settings.gaze_qualified,
+            qualified_layouts=self.settings.qualified_layouts,
+        )
+        if prev_layout != self.settings.active_layout or prev_horiz != new_horiz:
+            self.gaze_boundary.reset()
+            self.sticky_focus.reset()
         return eff, kind, reason
 
     def set_filter_profile(self, profile: str) -> str:
