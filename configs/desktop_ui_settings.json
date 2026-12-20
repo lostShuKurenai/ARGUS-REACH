@@ -1,0 +1,14 @@
+{
+  "theme": "light",
+  "language": "en_hi",
+  "text_scale_pct": 100,
+  "dwell_seconds": 2.5,
+  "filter_profile": "Responsive",
+  "requested_layout": "reach3",
+  "guided_four_card_enabled": true,
+  "tts_enabled": true,
+  "auto_scan_enabled": false,
+  "camera_preview_enabled": false,
+  "simple_mode": true,
+  "minimal_cursor": false
+}

@@ -304,18 +304,18 @@ class ArgusUnifiedApp:
             logger.exception("Failed to save UI settings")
 
     def reset_settings_to_defaults(self) -> None:
-        """Reset UI/interaction preferences to safe defaults without removing calibration profiles or models."""
+        """Reset UI/interaction preferences to factory release defaults without removing calibration profiles or models."""
         self.settings.theme = "light"
         self.settings.language = "en_hi"
         self.settings.text_scale_pct = 100
-        self.set_dwell_and_timeout(dwell_seconds=1.5, confirmation_timeout_s=8.0)
-        self.set_filter_profile("Original")
+        self.set_dwell_and_timeout(dwell_seconds=2.5, confirmation_timeout_s=8.0)
+        self.set_filter_profile("Responsive")
         self.settings.tts_enabled = True
         self.settings.auto_scan_enabled = False
         self.settings.camera_preview_enabled = False
-        self.settings.simple_mode = False
+        self.settings.simple_mode = True
         self.settings.minimal_cursor = False
-        self.settings.guided_four_card_enabled = False
+        self.settings.guided_four_card_enabled = True
         self.settings.requested_layout = "reach3"
         self.sync_effective_layout()
         self.save_settings()
