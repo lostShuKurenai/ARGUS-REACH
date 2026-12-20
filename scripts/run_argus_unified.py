@@ -20,7 +20,7 @@ from src.eye.mediapipe_face_landmarker import FaceLandmarkerConfig, MediaPipeFac
 from src.gaze.calibration_registry import capture_signature
 from src.gaze.inference import GazeInferenceConfig, GazeInferenceEngine, extract_screen_feature_vector
 from src.hand.hand_v2_numpy import HandGestureEngine
-from src.iot.care_launcher import open_url_in_brave_once, wait_for_server_ready
+from src.iot.care_launcher import open_url_in_brave_once, verify_server_health, wait_for_server_ready
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
 from src.runtime.live_gaze_controller import LiveGazeController
 from src.runtime.sticky_focus import StickyTargetRect
@@ -111,31 +111,53 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--fullscreen", action="store_true", help="Launch desktop UI fullscreen")
     parser.add_argument("--demo-eye", action="store_true", help="Eye Gaze + IoT demo mode (isolated DB + Brave auto-open)")
     parser.add_argument("--demo-hand", action="store_true", help="Hand Gesture + Virtual Mobility demo mode")
+    parser.add_argument("--final-integration", action="store_true", help="Unified live Eye + Hand + IoT integration session with isolated test DB")
+    parser.add_argument("--db-path", default=None, help="Override Care SQLite database path")
+    parser.add_argument("--care-port", type=int, default=0, help="Caregiver dashboard port (0 = ephemeral free port)")
     parser.add_argument("--preview", action="store_true", help="Start in mouse/keyboard UI preview instead of live eye mode")
     args = parser.parse_args(argv)
 
     boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=args.filter_profile))
-    demo_db = Path("reports/demo_sessions/eye_demo_care.db") if args.demo_eye else None
+    if args.db_path:
+        care_db: Optional[Path] = Path(args.db_path)
+    elif args.final_integration:
+        care_db = Path("reports/demo_sessions/final_integration_care.db")
+    elif args.demo_eye:
+        care_db = Path("reports/demo_sessions/eye_demo_care.db")
+    else:
+        care_db = None
+
     app = ArgusUnifiedApp(
-        db_path=demo_db,
+        db_path=care_db,
+        care_port=int(args.care_port),
         enable_lan=args.enable_lan,
         start_care_server=True,
-        demo_mode=bool(args.demo_eye),
+        demo_mode=bool(args.demo_eye or args.final_integration),
         gaze_boundary=boundary,
         hand_engine=None,  # Lazy initialization when DRIVE is selected
+        allow_care_port_fallback=True,
     )
     app.settings.filter_profile = boundary.filter_profile
-    if args.demo_hand:
+    if args.demo_hand and not args.final_integration:
         app.switch_section("DRIVE")
-    if args.demo_eye and app.care_server is not None and not args.headless and not args.smoke:
+    if (args.demo_eye or args.final_integration) and app.care_server is not None and not args.headless and not args.smoke:
         if wait_for_server_ready("127.0.0.1", app.care_server.port, timeout_s=4.0):
-            opened, msg = open_url_in_brave_once(app.care_view.local_url)
-            print(f"[ARGUS CARE] {msg} (opened={opened})")
+            healthy, health_info = verify_server_health(
+                "127.0.0.1",
+                app.care_server.port,
+                auth_token=(app.care_view.access_token or None),
+                timeout_s=2.0,
+            )
+            opened, msg = (open_url_in_brave_once(app.care_view.local_url) if healthy else (False, f"Health check failed: {health_info}"))
+            lan_note = f" | LAN={app.care_view.lan_url}" if app.care_view.lan_url else " | LAN=loopback-only"
+            tok_note = " | Token=CONFIGURED(view in Care tab)" if app.care_view.access_token else ""
+            print(f"[ARGUS CARE] HealthOK={healthy} | {msg}{lan_note}{tok_note} (opened={opened})")
 
     if args.smoke or (args.headless and args.no_camera):
         app.refresh_telemetry(fps=0.0, gaze_latency_ms=0.0)
+        lan_info = f" | LanURL={app.care_view.lan_url}" if app.care_view.lan_url else ""
         print(
-            f"[ARGUS UNIFIED OK] Section={app.active_section} | CareURL={app.care_view.local_url} | "
+            f"[ARGUS UNIFIED OK] Section={app.active_section} | CareURL={app.care_view.local_url}{lan_info} | "
             f"Motors=DISABLED | Filter={app.settings.filter_profile} | RAM={app.telemetry.ram_mb:.1f}MB"
         )
         app.shutdown()

@@ -1,5 +1,6 @@
 """Mobile-first ARGUS Care caregiver web application & optional authenticated LAN server."""
 
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -54,12 +55,15 @@ class CaregiverDashboardServer:
         tls_cert_path: Optional[Path] = None,
         tls_key_path: Optional[Path] = None,
         enable_experimental_controls: bool = True,
+        allow_port_fallback: bool = False,
     ) -> None:
         is_loopback = host in ("127.0.0.1", "localhost", "::1")
         if (not is_loopback) and (not enable_lan):
             raise ValueError(f"Dashboard must bind to localhost unless enable_lan=True, got {host!r}")
         self.host = host
         self.requested_port = int(port)
+        self.allow_port_fallback = bool(allow_port_fallback)
+        self.port_fallback_used = False
         self.store = store or LocalIoTStateStore()
         self.enable_lan = bool(enable_lan)
         self.enable_experimental_controls = enable_experimental_controls
@@ -458,7 +462,14 @@ class CaregiverDashboardServer:
     def start(self, *, background: bool = True) -> None:
         if self._httpd is not None:
             return
-        httpd = ThreadingHTTPServer((self.host, self.requested_port), self._build_handler())
+        try:
+            httpd = ThreadingHTTPServer((self.host, self.requested_port), self._build_handler())
+        except OSError as exc:
+            if self.allow_port_fallback and self.requested_port != 0 and exc.errno == errno.EADDRINUSE:
+                httpd = ThreadingHTTPServer((self.host, 0), self._build_handler())
+                self.port_fallback_used = True
+            else:
+                raise
         try:
             if self.ssl_context is not None:
                 httpd.socket = self.ssl_context.wrap_socket(httpd.socket, server_side=True)

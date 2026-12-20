@@ -1739,29 +1739,32 @@ class ArgusDesktopApp:
     def _render_care_view(self) -> None:
         pal = self._palette()
         care = self.app.care_view
-        self._section_heading("Care", "Local caregiver dashboard · Live requests, history & diagnostics")
+        self._section_heading("Care", "Local caregiver dashboard · Live requests, LAN pairing & acknowledgement sync")
         connection = self._panel(self.body)
         connection.pack(fill="x")
-        self._label(connection, "Dashboard URL", self.font_small, tone="muted").pack(anchor="w")
-        self._label(connection, care.local_url or "Unavailable", self.font_section).pack(anchor="w", pady=(4, 4))
-        if care.lan_url:
-            self._label(connection, f"LAN · {care.lan_url}", self.font_small, tone="muted").pack(anchor="w")
-        self._care_token_lbl = self._label(connection, f"Access token: {care.masked_token()}", self.font_small, tone="muted")
-        self._care_token_lbl.pack(anchor="w", pady=(0, 4))
+        self._label(connection, "Local Dashboard URL", self.font_small, tone="muted").pack(anchor="w")
+        self._label(connection, care.local_url or "Unavailable", self.font_section).pack(anchor="w", pady=(2, 4))
+        lan_txt = f"LAN URL (same Wi-Fi): {care.lan_url}" if care.lan_url else "LAN access: Loopback-only (pass --enable-lan for Wi-Fi)"
+        self._label(connection, lan_txt, self.font_small, tone="accent" if care.lan_url else "muted").pack(anchor="w")
+        self._care_token_lbl = self._label(connection, f"Authentication token: {care.masked_token()}", self.font_small, tone="muted")
+        self._care_token_lbl.pack(anchor="w", pady=(2, 4))
         self._care_status = self._label(connection, "", self.font_small, tone="muted")
         self._care_status.pack(anchor="w")
         row = tk.Frame(connection, bg=pal["card"])
         row.pack(fill="x", pady=(9, 0))
         self._button(row, "Open in Brave", self._open_care, width=124, selected=True, background="card").pack(side="left")
-        self._button(row, "Copy URL", lambda: self._copy_to_clipboard(self.app.copy_care_url(), "Dashboard URL copied."),
-                     width=92, background="card").pack(side="left", padx=8)
+        self._button(row, "Copy Local URL", lambda: self._copy_to_clipboard(care.local_url, "Local dashboard URL copied."),
+                     width=120, background="card").pack(side="left", padx=(8, 0))
+        if care.lan_url:
+            self._button(row, "Copy LAN URL", lambda: self._copy_to_clipboard(care.lan_url or "", "LAN URL copied."),
+                         width=112, background="card").pack(side="left", padx=(8, 0))
         if care.access_token:
             self._button(row, "Hide token" if care.token_visible else "Reveal token",
                          lambda: (self.app.toggle_care_token_visibility(), self.render_current_section()),
-                         width=110, background="card").pack(side="left", padx=(0, 8))
+                         width=110, background="card").pack(side="left", padx=(8, 0))
             self._button(row, "Copy token",
                          lambda: self._copy_to_clipboard(self.app.copy_care_token(), "Sign-in token copied."),
-                         width=102, background="card").pack(side="left")
+                         width=102, background="card").pack(side="left", padx=(8, 0))
         self._care_message = self._label(row, "", self.font_small, tone="muted")
         self._care_message.pack(side="left", padx=8)
 
@@ -1777,9 +1780,13 @@ class ArgusDesktopApp:
         connected = self.app.care_view.connected
         server = "Server running" if connected else "Server offline"
         heartbeat = self.app.store.connection_status()
-        peer = {"heartbeat_ok": "Device connected", "awaiting_first_heartbeat": "Awaiting device heartbeat",
+        age_s = heartbeat.get("heartbeat_age_s")
+        age_suffix = f" ({age_s:.1f}s)" if isinstance(age_s, (int, float)) else ""
+        peer = {"heartbeat_ok": f"Device connected{age_suffix}", "awaiting_first_heartbeat": "Awaiting device heartbeat",
                 "heartbeat_timeout": "Device heartbeat expired"}.get(heartbeat["reason"], heartbeat["status"])
         status = f"{server} · {peer}"
+        if self.app.care_view.lan_url:
+            status += " · LAN ready"
         if self._care_status.cget("text") != status:
             self._care_status.configure(text=status)
         if self._pending_dispatch is not None:
@@ -1796,9 +1803,15 @@ class ArgusDesktopApp:
         for req in requests:
             row = tk.Frame(self._care_rows, bg=self._palette()["card"])
             row.pack(fill="x", pady=3)
+            prio = " · HIGH PRIORITY" if req.get("priority") == "HIGH" else ""
             tag = " · SIMULATED" if "SIMULATED" in str(req.get("source", "")).upper() else ""
             ts = str(req.get("created_utc", ""))[:19].replace("T", " ")
-            self._label(row, f"{req['request_type']}   ·   {req['status'].capitalize()}{tag}   ·   {ts}", self.font_small).pack(side="left")
+            self._label(row, f"{req['request_type']}   ·   {req['status'].capitalize()}{prio}{tag}   ·   {ts}", self.font_small).pack(side="left")
+            if req["status"] != "RESOLVED":
+                def resolve_req(request_id: str = req["request_id"]) -> None:
+                    self.app.resolve_care_request(request_id)
+                    self._update_care_view()
+                self._button(row, "Resolve", resolve_req, width=90, background="card").pack(side="right", padx=(6, 0))
             if req["status"] == "PENDING":
                 def acknowledge(request_id: str = req["request_id"]) -> None:
                     self.app.acknowledge_care_request(request_id)
@@ -2088,6 +2101,12 @@ class ArgusDesktopApp:
                 self._last_telemetry_refresh = now
                 if self._camera_step_fn is None:
                     self.app.refresh_telemetry(fps=self.app.telemetry.fps, gaze_latency_ms=gs.gaze_latency_ms)
+                else:
+                    self.app.push_care_heartbeat(rest_eyes_mode=self.rest_eyes_paused, camera_active=(not self._has_critical_error()))
+                _fb, resume_now = self.app.poll_care_updates()
+                if resume_now and self.rest_eyes_paused:
+                    self.rest_eyes_paused = False
+                    self.render_current_section()
                 if section == "CARE":
                     self._update_care_view()
                 elif section == "SETTINGS":

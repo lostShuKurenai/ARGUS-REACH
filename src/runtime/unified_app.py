@@ -16,6 +16,7 @@ from src.control import SafetyConfig, SafetyController, WheelchairCommand
 from src.hand.hand_v2_numpy import HandGestureEngine, HandGesturePrediction
 from src.hardware import DryRunMotorDriver
 from src.iot.dashboard import CaregiverDashboardServer
+from src.iot.lan_security import discover_local_lan_ip
 from src.iot.patient_ui import PatientCommunicationController, speak_local_tts
 from src.iot.protocol import CANONICAL_REQUEST_SCHEMA, LocalIoTStateStore, resolve_canonical_request_type
 from src.runtime.gaze_boundary import GazeStabilizationBoundary, GazeStabilizationConfig
@@ -110,6 +111,7 @@ class CareViewState:
     access_token: str = ""
     token_visible: bool = False
     connected: bool = False
+    port_fallback_used: bool = False
     last_copied: Optional[str] = None
 
     def masked_token(self) -> str:
@@ -177,6 +179,7 @@ class ArgusUnifiedApp:
         gaze_boundary: Optional[GazeStabilizationBoundary] = None,
         hand_engine: Optional[HandGestureEngine] = None,
         settings_path: Optional[Path] = Path("configs/desktop_ui_settings.json"),
+        allow_care_port_fallback: bool = True,
     ) -> None:
         self.active_section: str = "ASK"
         self.demo_mode: bool = bool(demo_mode)
@@ -209,6 +212,10 @@ class ArgusUnifiedApp:
         self.interaction_state: str = "IDLE"
         self.interaction_trace: Deque[InteractionTraceEntry] = deque(maxlen=200)
         self._scan_index: int = 0
+        self._last_heartbeat_push_s: float = 0.0
+        self._last_synced_ack_ids: Dict[str, str] = {}
+        self._last_synced_reply_ts: str = ""
+        self._last_synced_resume_seq: int = 0
 
         self.care_server: Optional[CaregiverDashboardServer] = None
         self.care_view = CareViewState()
@@ -220,12 +227,19 @@ class ArgusUnifiedApp:
                 port=care_port,
                 enable_lan=enable_lan,
                 auth_token=auth_token,
+                allow_port_fallback=allow_care_port_fallback,
             )
             self.care_server.start(background=True)
-            self.care_view.local_url = f"http://127.0.0.1:{self.care_server.port}/"
-            self.care_view.lan_url = self.care_server.url if enable_lan else None
+            scheme = "https" if self.care_server.ssl_context is not None else "http"
+            self.care_view.local_url = f"{scheme}://127.0.0.1:{self.care_server.port}/"
+            if enable_lan:
+                lan_ip = discover_local_lan_ip()
+                self.care_view.lan_url = f"{scheme}://{lan_ip}:{self.care_server.port}/"
+            else:
+                self.care_view.lan_url = None
             self.care_view.access_token = self.care_server.auth_token or ""
             self.care_view.connected = True
+            self.care_view.port_fallback_used = bool(self.care_server.port_fallback_used)
 
     def _load_persisted_settings(self) -> None:
         p = self.settings_path
@@ -470,7 +484,7 @@ class ArgusUnifiedApp:
             self.ask_feedback = "This option is unavailable. Choose another request."
             return False
         try:
-            ok, reason, _ = self.store.submit_request(
+            ok, reason, rec = self.store.submit_request(
                 request_type, source=f"SIMULATED / unified_ask_{source}", patient_id="p1",
             )
         except Exception:
@@ -481,6 +495,8 @@ class ArgusUnifiedApp:
             self.ask_feedback = ("This request is already pending." if reason == "duplicate_active_request"
                                  else "Request could not be saved. Please try again.")
             return False
+        if rec is not None:
+            self._last_synced_ack_ids[rec.request_id] = rec.status.value
         self.last_spoken_label = label
         self.ask_feedback = f"{label} request sent to Care."
         if self.settings.tts_enabled:
@@ -583,8 +599,93 @@ class ArgusUnifiedApp:
     def acknowledge_care_request(self, request_id: str) -> bool:
         return self.store.acknowledge_request(request_id) is not None
 
+    def resolve_care_request(self, request_id: str) -> bool:
+        status, _rec = self.store.resolve_request_checked(request_id, resolved_by="caregiver_desktop")
+        return status == "resolved"
+
     def get_care_history(self, limit: int = 20) -> List[Dict[str, Any]]:
         return self.store.filter_requests()[:limit]
+
+    def poll_care_updates(self) -> Tuple[Optional[str], bool]:
+        """Synchronize caregiver acknowledgements, replies, and resume signals back to patient UI."""
+        feedback: Optional[str] = None
+        resume_now = False
+        for req in self.store.filter_requests()[:12]:
+            rid = str(req.get("request_id", ""))
+            st = str(req.get("status", "PENDING"))
+            prev = self._last_synced_ack_ids.get(rid)
+            if rid:
+                if prev is not None and prev != st and st in ("ACKNOWLEDGED", "RESOLVED"):
+                    verb = "acknowledged" if st == "ACKNOWLEDGED" else "resolved"
+                    feedback = f"Caregiver {verb} {req.get('request_type', 'request')}."
+                self._last_synced_ack_ids[rid] = st
+
+        snap_mode = dict(getattr(self.store, "_communication_mode", {}) or {})
+        res_seq = int(snap_mode.get("rest_eyes_resume_seq", 0))
+        if res_seq > self._last_synced_resume_seq:
+            self._last_synced_resume_seq = res_seq
+            resume_now = True
+            feedback = feedback or "Caregiver resumed selection."
+
+        latest_reply = getattr(self.store, "_latest_reply", None)
+        if isinstance(latest_reply, dict):
+            r_ts = str(latest_reply.get("timestamp_utc", ""))
+            r_msg = str(latest_reply.get("message", "")).strip()
+            if r_ts and r_ts != self._last_synced_reply_ts and r_msg:
+                self._last_synced_reply_ts = r_ts
+                feedback = f"Caregiver reply: {r_msg}"
+
+        if feedback:
+            self.ask_feedback = feedback
+        return feedback, resume_now
+
+    def push_care_heartbeat(self, *, rest_eyes_mode: bool = False, camera_active: bool = True) -> None:
+        """Send live privacy-safe status & telemetry to LocalIoTStateStore."""
+        safety_state = "EMERGENCY_STOP" if self.estop_latched else ("ARMED" if self.drive_armed else "DISARMED")
+        pred = self.last_hand_pred
+        sim = self.simulator.snapshot()
+        eff_lay, _kind, _reason = self.effective_ask_layout()
+        try:
+            self.store.update_communication_state(
+                layout_mode=eff_lay or self.settings.active_layout,
+                rest_eyes_mode=bool(rest_eyes_mode),
+                language=self.settings.language,
+                dwell_seconds=self.settings.dwell_seconds,
+            )
+            self.store.update_camera_health(
+                status=("OK" if camera_active else "UNAVAILABLE"),
+                available=bool(camera_active),
+                detail=str(self.settings.camera_device),
+            )
+            self.store.record_heartbeat(
+                {
+                    "app_mode": self.active_section,
+                    "fps": self.telemetry.fps,
+                    "inference_latency_ms": (
+                        self.telemetry.hand_latency_ms if self.active_section == "DRIVE" else self.telemetry.gaze_latency_ms
+                    ),
+                    "tracking_available": bool(camera_active),
+                    "calibration_quality": "QUALIFIED" if self.settings.gaze_qualified else "UNCALIBRATED",
+                    "hand_model_ok": True,
+                    "gaze_model_ok": True,
+                    "gaze_backend": "gazenet_v4_onnx",
+                    "hand_gesture": (pred.stable_label if pred else "no_hand"),
+                    "stable_gesture": (pred.stable_label if pred else "UNKNOWN"),
+                    "hand_confidence": (float(pred.confidence) if pred else 0.0),
+                    "hand_tracking_available": bool(camera_active and self.active_section == "DRIVE"),
+                    "eye_state": "REST_PAUSED" if rest_eyes_mode else ("ACTIVE" if camera_active else "STANDBY"),
+                    "gaze_direction": (self.patient_ui.hovered_label or eff_lay or "NONE"),
+                    "safety_state": safety_state,
+                    "proposed_command": (pred.command_intent if (pred and pred.hand_detected) else "STOP"),
+                    "simulated_direction": (sim.active_command.value if hasattr(sim.active_command, "value") else str(sim.active_command)),
+                    "armed": bool(self.drive_armed),
+                    "emergency_stop": bool(self.estop_latched),
+                    "actual_motor_command": "STOP",
+                    "active_hand_model": "hand_mlp_v2_selected.npz",
+                }
+            )
+        except Exception:
+            logger.debug("Non-fatal Care heartbeat update error", exc_info=True)
 
     def refresh_telemetry(self, *, fps: float = 0.0, gaze_latency_ms: float = 0.0) -> UnifiedTelemetry:
         self.telemetry.fps = round(float(fps), 2)
@@ -595,6 +696,10 @@ class ArgusUnifiedApp:
             self.telemetry.cpu_percent = round(min(100.0, (load1 / max(1, os.cpu_count() or 1)) * 100.0), 1)
         except Exception:
             self.telemetry.cpu_percent = 0.0
+        now_m = time.monotonic()
+        if now_m - self._last_heartbeat_push_s >= 0.45:
+            self._last_heartbeat_push_s = now_m
+            self.push_care_heartbeat()
         return self.telemetry
 
     def shutdown(self) -> None:

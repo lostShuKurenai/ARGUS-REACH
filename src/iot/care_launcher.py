@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import http.client
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import time
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 
 def detect_brave_executable() -> Optional[str]:
@@ -17,6 +18,41 @@ def detect_brave_executable() -> Optional[str]:
         if found:
             return found
     return None
+
+
+def verify_server_health(
+    host: str,
+    port: int,
+    *,
+    auth_token: Optional[str] = None,
+    timeout_s: float = 2.0,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Verify Care server HTTP health endpoint responds cleanly."""
+    deadline = time.monotonic() + max(0.2, float(timeout_s))
+    last_err = "health_timeout"
+    while time.monotonic() < deadline:
+        conn: Optional[http.client.HTTPConnection] = None
+        try:
+            conn = http.client.HTTPConnection(host, port, timeout=0.6)
+            headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+            conn.request("GET", "/api/health", headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            if resp.status == 200:
+                data = json.loads(raw) if raw else {}
+                if bool(data.get("ok")):
+                    return True, data
+            last_err = f"http_{resp.status}"
+        except Exception as exc:
+            last_err = f"{type(exc).__name__}:{exc}"
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        time.sleep(0.05)
+    return False, {"ok": False, "error": last_err}
 
 
 def wait_for_server_ready(host: str, port: int, *, timeout_s: float = 4.0) -> bool:
