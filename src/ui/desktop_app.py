@@ -400,6 +400,9 @@ class ArgusDesktopApp:
         self._guided_stage: int = 1
         self._guided_row: Optional[int] = None
         self._guided_stage2_started_s: float = 0.0
+        self._guided_row_ui: Optional[Tuple[int, int, int, int, int, int, int, float, float, float, float, float, float]] = None
+        self._guided_row_sig: Any = None
+        self._drive_hdr_sig: Any = None
         self.nav_canvases: Dict[str, tk.Canvas] = {}
 
         self._build_shell()
@@ -965,6 +968,8 @@ class ArgusDesktopApp:
         self._cal_progress_bar = None
         self._diag_items = ()
         self._diag_signature = None
+        self._guided_row_ui = None
+        self._guided_row_sig = None
         if calibrating:
             _draw_rounded_rect(c, w * .16, 10, w * .84, 128, radius=16, fill=pal["card"], outline=pal["card_border"], width=1)
             bar_x1, bar_y, bar_x2 = w * 0.24, 104, w * 0.76
@@ -1049,6 +1054,23 @@ class ArgusDesktopApp:
             else:
                 targets = tuple(self._card_bounds_norm)
         self._publish_gaze_targets(targets)
+        if eff_lay == "guided4" and not self._previewing() and not self.confirmation_target and not self.rest_eyes_paused and not calibrating and len(self._card_bounds_norm) == 4:
+            gap = 14
+            row_h = (h - gap - 4) / 2
+            row_outline = _draw_rounded_rect(c, 2, 2, w - 2, 2 + row_h, radius=20, fill="", outline=pal["lime"], width=4)
+            badge_bg = _draw_rounded_rect(c, w / 2 - 110, 6, w / 2 + 110, 32, radius=10, fill="#145E58", outline=pal["lime"], width=1)
+            badge_txt = c.create_text(w / 2, 19, text="ROW · STEP 1/2", fill="#FFFFFF", font=(self.ui_font_family, 11, "bold"))
+            bar_x1, bar_x2 = w * 0.25, w * 0.75
+            bar_bg = c.create_line(bar_x1, 0, bar_x2, 0, fill="#145E58", width=8, capstyle=tk.ROUND, state="hidden")
+            bar_fill = c.create_line(bar_x1, 0, bar_x1, 0, fill=pal["lime"], width=8, capstyle=tk.ROUND, state="hidden")
+            ring_bg = c.create_oval(0, 0, 0, 0, outline="#145E58", fill=pal["surface"], width=2, state="hidden")
+            ring_arc = c.create_arc(0, 0, 0, 0, start=90, extent=0, style=tk.ARC, outline=pal["lime"], width=5, state="hidden")
+            for item_id in (row_outline, badge_bg, badge_txt, bar_bg, bar_fill, ring_bg, ring_arc):
+                c.itemconfigure(item_id, state="hidden")
+            self._guided_row_ui = (
+                row_outline, badge_bg, badge_txt, bar_bg, bar_fill, ring_bg, ring_arc,
+                float(w), float(row_h), float(gap), float(bar_x1), float(bar_x2), float(h),
+            )
         if self._diagnostics_enabled and not calibrating:
             dx1, dy1, dx2, dy2 = max(12, w - 350), max(12, h - 188), w - 12, h - 12
             diag_bg = _draw_rounded_rect(c, dx1, dy1, dx2, dy2, radius=12, fill="#0E1521", outline=pal["accent"], width=1)
@@ -1215,37 +1237,85 @@ class ArgusDesktopApp:
         gaze_enabled = bool(eff_lay) and not self._previewing()
         guided_active = gaze_enabled and eff_lay == "guided4" and not self.confirmation_target and len(self._cards) == 4
         card_keys = list(self._cards.keys())
-        focused_targets: Tuple[str, ...] = ()
+        hovered_row: Optional[int] = None
+        focused: Optional[str] = None
         if guided_active:
             if self._guided_stage == 1:
                 if gs.active_target == "__ROW_TOP__":
-                    focused_targets = tuple(card_keys[:2])
+                    hovered_row = 0
                 elif gs.active_target == "__ROW_BOTTOM__":
-                    focused_targets = tuple(card_keys[2:])
+                    hovered_row = 1
             elif self._guided_stage == 2 and self._guided_row in (0, 1):
-                if gs.active_target in card_keys[self._guided_row * 2 : self._guided_row * 2 + 2]:
-                    focused_targets = (str(gs.active_target),)
-        focused = (gs.active_target if (gaze_enabled and not guided_active) else None) or self._keyboard_card
-        for idx_c, (label, (shape, _icons, progress, (x1, y, x2), fill, border, _icon, accent, (ring_bg, ring_arc))) in enumerate(self._cards.items()):
-            in_dim_row = guided_active and self._guided_stage == 2 and self._guided_row in (0, 1) and (idx_c // 2) != self._guided_row
-            active = (label in focused_targets) if guided_active else (focused == label)
-            card_fill = pal["bg"] if in_dim_row else (pal["card_active"] if active and not self.confirmation_target else fill)
-            c.itemconfigure(
-                shape,
-                fill=card_fill,
-                outline=accent if active else border,
-                width=3 if active else (2 if label in ("Pain", "Help") else 1),
-            )
-            is_prog_target = (label in focused_targets) if guided_active else (gaze_enabled and gs.active_target == label)
-            amount = round(gs.dwell_progress, 2) if is_prog_target else 0.0
-            c.itemconfigure(progress, state="normal" if amount else "hidden")
-            c.itemconfigure(ring_bg, state="normal" if amount else "hidden")
-            c.itemconfigure(ring_arc, state="normal" if amount else "hidden")
-            if amount:
-                c.coords(progress, x1, y, x1 + (x2 - x1) * amount, y)
-                c.itemconfigure(ring_arc, extent=-359.0 * min(1.0, amount))
-        self._card_focus = ("|".join(focused_targets) if guided_active else (focused or ""))
-        self._card_progress = (gs.active_target, round(gs.dwell_progress, 2))
+                row_cards = card_keys[self._guided_row * 2 : self._guided_row * 2 + 2]
+                if gs.active_target in row_cards:
+                    focused = str(gs.active_target)
+                elif self._keyboard_card in row_cards:
+                    focused = self._keyboard_card
+        else:
+            focused = (gs.active_target if gaze_enabled else None) or self._keyboard_card
+
+        focus_sig = (focused or "", guided_active, self._guided_stage, self._guided_row)
+        if self._card_focus != focus_sig:
+            self._card_focus = focus_sig
+            for idx_c, (label, (shape, _icons, _progress, _bar, fill, border, _icon, accent, _rings)) in enumerate(self._cards.items()):
+                in_dim_row = guided_active and self._guided_stage == 2 and self._guided_row in (0, 1) and (idx_c // 2) != self._guided_row
+                active = (focused == label)
+                card_fill = pal["bg"] if in_dim_row else (pal["card_active"] if active and not self.confirmation_target else fill)
+                c.itemconfigure(
+                    shape,
+                    fill=card_fill,
+                    outline=accent if active else border,
+                    width=3 if active else (2 if label in ("Pain", "Help") else 1),
+                )
+
+        # Stage 1 Guided 4-Card: ONE unified row outline + ONE shared row dwell indicator (never two card indicators)
+        row_prog = round(gs.dwell_progress, 2) if (guided_active and self._guided_stage == 1 and hovered_row is not None) else 0.0
+        row_sig = (hovered_row, row_prog)
+        if self._guided_row_ui is not None and row_sig != self._guided_row_sig:
+            self._guided_row_sig = row_sig
+            (row_outline, badge_bg, badge_txt, bar_bg, bar_fill, ring_bg, ring_arc,
+             rw, row_h, gap, bx1, bx2, rh) = self._guided_row_ui
+            if hovered_row is None:
+                for item_id in (row_outline, badge_bg, badge_txt, bar_bg, bar_fill, ring_bg, ring_arc):
+                    c.itemconfigure(item_id, state="hidden")
+            else:
+                ry1 = 2.0 + hovered_row * (row_h + gap)
+                ry2 = ry1 + row_h
+                pts = _rounded_rect_points(2.0, ry1, rw - 2.0, ry2, 20.0)
+                c.coords(row_outline, *pts)
+                c.coords(badge_bg, *_rounded_rect_points(rw / 2 - 125, ry1 + 6, rw / 2 + 125, ry1 + 32, 10.0))
+                c.coords(badge_txt, rw / 2, ry1 + 19)
+                c.itemconfigure(badge_txt, text="TOP ROW · STEP 1/2" if hovered_row == 0 else "BOTTOM ROW · STEP 1/2")
+                bar_y = ry2 - 12.0
+                c.coords(bar_bg, bx1, bar_y, bx2, bar_y)
+                c.coords(bar_fill, bx1, bar_y, bx1 + max(4.0, (bx2 - bx1) * row_prog), bar_y)
+                cx_r, cy_r = rw - 38.0, ry1 + 32.0
+                c.coords(ring_bg, cx_r - 20, cy_r - 20, cx_r + 20, cy_r + 20)
+                c.coords(ring_arc, cx_r - 18, cy_r - 18, cx_r + 18, cy_r + 18)
+                c.itemconfigure(ring_arc, extent=-359.0 * min(1.0, row_prog))
+                for item_id in (row_outline, badge_bg, badge_txt):
+                    c.itemconfigure(item_id, state="normal")
+                    c.tag_raise(item_id)
+                prog_state = "normal" if row_prog > 0 else "hidden"
+                for item_id in (bar_bg, bar_fill, ring_bg, ring_arc):
+                    c.itemconfigure(item_id, state=prog_state)
+                    if row_prog > 0:
+                        c.tag_raise(item_id)
+
+        ind_target = focused if (gaze_enabled and not (guided_active and self._guided_stage == 1) and gs.active_target == focused) else None
+        ind_amt = round(gs.dwell_progress, 2) if ind_target else 0.0
+        prog_sig = (ind_target or "", ind_amt)
+        if self._card_progress != prog_sig:
+            self._card_progress = prog_sig
+            for label, (_shape, _icons, progress, (x1, y, x2), _fill, _border, _icon, _accent, (ring_bg, ring_arc)) in self._cards.items():
+                amount = ind_amt if label == ind_target else 0.0
+                state = "normal" if amount > 0 else "hidden"
+                c.itemconfigure(progress, state=state)
+                c.itemconfigure(ring_bg, state=state)
+                c.itemconfigure(ring_arc, state=state)
+                if amount > 0:
+                    c.coords(progress, x1, y, x1 + (x2 - x1) * amount, y)
+                    c.itemconfigure(ring_arc, extent=-359.0 * min(1.0, amount))
         if self._countdown is not None:
             seconds = max(0, math.ceil(self.app.settings.confirmation_timeout_s - (time.monotonic() - self.confirmation_started_s)))
             value = f"Confirmation expires automatically in {seconds}s."
@@ -1658,16 +1728,24 @@ class ArgusDesktopApp:
             self._drive_armed = False
             self._drive_arm_button.itemconfigure("caption", text="Arm simulator [K]")
         pal = self._palette()
-        arm_txt = "● E-STOP LATCHED" if self.app.estop_latched else ("● ARMED" if self._drive_armed else "● DISARMED")
-        self._drive_arm_pill.configure(text=arm_txt, bg=pal["urgent_bg"] if self.app.estop_latched else pal["status_bg"],
-                                       fg=pal["danger"] if self.app.estop_latched else pal["status_fg"])
-        col_txt = f"Collision guard: {sim.collision_reason}" if sim.collision_prevented else "Collision guard clear"
-        self._drive_collision_pill.configure(text=col_txt, bg=pal["urgent_bg"] if sim.collision_prevented else pal["status_bg"],
-                                             fg=pal["danger"] if sim.collision_prevented else pal["status_fg"])
         intent = pred.command_intent if (pred and pred.hand_detected) else "NONE"
-        self._drive_cmd_hdr.configure(text=f"Accepted {self._virtual_movement()}  ·  intent {intent}")
-        self._drive_speed_lbl.configure(text=f"{sim.linear_speed_mps:.2f} m/s")
-        self._drive_dist_lbl.configure(text=f"{sim.distance_traveled_m:.1f} m")
+        cmd_str = self._virtual_movement()
+        hdr_sig = (
+            self.app.estop_latched, self._drive_armed, cmd_str, intent,
+            sim.collision_prevented, sim.collision_reason,
+            round(sim.linear_speed_mps, 2), round(sim.distance_traveled_m, 1), self.theme_name,
+        )
+        if hdr_sig != self._drive_hdr_sig:
+            self._drive_hdr_sig = hdr_sig
+            arm_txt = "● E-STOP LATCHED" if self.app.estop_latched else ("● ARMED" if self._drive_armed else "● DISARMED")
+            self._drive_arm_pill.configure(text=arm_txt, bg=pal["urgent_bg"] if self.app.estop_latched else pal["status_bg"],
+                                           fg=pal["danger"] if self.app.estop_latched else pal["status_fg"])
+            col_txt = f"Collision guard: {sim.collision_reason}" if sim.collision_prevented else "Collision guard clear"
+            self._drive_collision_pill.configure(text=col_txt, bg=pal["urgent_bg"] if sim.collision_prevented else pal["status_bg"],
+                                                 fg=pal["danger"] if sim.collision_prevented else pal["status_fg"])
+            self._drive_cmd_hdr.configure(text=f"Accepted {cmd_str}  ·  intent {intent}")
+            self._drive_speed_lbl.configure(text=f"{sim.linear_speed_mps:.2f} m/s")
+            self._drive_dist_lbl.configure(text=f"{sim.distance_traveled_m:.1f} m")
         self._draw_drive_sim_canvas()
 
         if not active or pred is None or not pred.hand_detected:
@@ -1693,28 +1771,29 @@ class ArgusDesktopApp:
             c.coords(self._drive_placeholder, w / 2, h / 2)
             c.itemconfigure(self._drive_placeholder, text="Webcam unavailable" if not active else "Waiting for camera frame", state="normal")
             return
-        vis = self._render_hand_skeleton_frame(frame, pred, include_status=False)
-        src_h, src_w = vis.shape[:2]
+        src_h, src_w = frame.shape[:2]
         scale = min(w / src_w, h / src_h)
         dims = (max(1, round(src_w * scale)), max(1, round(src_h * scale)))
-        rgb = cv2.cvtColor(cv2.resize(vis, dims, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR), cv2.COLOR_BGR2RGB)
+        small_bgr = cv2.flip(cv2.resize(frame, dims, interpolation=cv2.INTER_NEAREST if scale < 1 else cv2.INTER_LINEAR), 1)
+        vis = self._render_hand_skeleton_frame(small_bgr, pred, include_status=False, preflipped=True)
+        rgb = cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)
         self._preview_photo = ImageTk.PhotoImage(Image.fromarray(rgb), master=self.root)
         c.coords(self._drive_image, w / 2, h / 2)
         c.itemconfigure(self._drive_image, image=self._preview_photo, state="normal")
         c.itemconfigure(self._drive_placeholder, state="hidden")
 
-    def _render_hand_skeleton_frame(self, frame_bgr: np.ndarray, pred: Optional[HandGesturePrediction], *, include_status: bool = True) -> np.ndarray:
-        canvas = cv2.flip(frame_bgr, 1)
+    def _render_hand_skeleton_frame(self, frame_bgr: np.ndarray, pred: Optional[HandGesturePrediction], *, include_status: bool = True, preflipped: bool = False) -> np.ndarray:
+        canvas = frame_bgr if preflipped else cv2.flip(frame_bgr, 1)
         h, w = canvas.shape[:2]
         if pred is not None:
             is_multi = pred.rejected_reason == "multi_hand_ambiguity"
             if not is_multi and pred.landmarks_norm is not None:
                 pts_px = [(int(round((1.0 - float(x)) * w)), int(round(float(y) * h))) for x, y, _ in pred.landmarks_norm]
                 for a, b in HAND_CONNECTIONS:
-                    cv2.line(canvas, pts_px[a], pts_px[b], (0, 255, 160), 2, cv2.LINE_AA)
+                    cv2.line(canvas, pts_px[a], pts_px[b], (0, 255, 160), 2)
                 for j_idx, (px, py) in enumerate(pts_px):
-                    r = 5 if j_idx in (4, 8, 12, 16, 20) else 3
-                    cv2.circle(canvas, (px, py), r, (255, 255, 255) if r == 3 else (0, 255, 160), -1, cv2.LINE_AA)
+                    r = 4 if j_idx in (4, 8, 12, 16, 20) else 2
+                    cv2.circle(canvas, (px, py), r, (255, 255, 255) if r == 2 else (0, 255, 160), -1)
         if pred is not None and include_status:
             cv2.rectangle(canvas, (0, 0), (w, 58), (11, 25, 44), -1)
             status = "Use only one hand -> STOP" if is_multi else f"{pred.stable_label.upper()} -> {pred.command_intent} | Conf: {pred.confidence:.2f} | Hand: {pred.handedness}"
@@ -1868,9 +1947,9 @@ class ArgusDesktopApp:
         # Row 1: Hold to select | Card layout | Auto page scan
         p10 = card(1, 0, "Selection", "Hold to select")
         opt_row(p10, (
-            ("1.0 s", lambda: self._set_dwell(1.0), abs(self.app.settings.dwell_seconds - 1.0) < 0.05),
-            ("1.5 s", lambda: self._set_dwell(1.5), abs(self.app.settings.dwell_seconds - 1.5) < 0.05),
-            ("2.5 s", lambda: self._set_dwell(2.5), abs(self.app.settings.dwell_seconds - 2.5) < 0.05),
+            ("1.0s Fast", lambda: self._set_dwell(1.0), abs(self.app.settings.dwell_seconds - 1.0) < 0.05),
+            ("1.5s Bal", lambda: self._set_dwell(1.5), abs(self.app.settings.dwell_seconds - 1.5) < 0.05),
+            ("2.5s Stbl", lambda: self._set_dwell(2.5), abs(self.app.settings.dwell_seconds - 2.5) < 0.05),
         ))
 
         p11 = card(1, 1, "Board", "Card layout")
@@ -2040,6 +2119,7 @@ class ArgusDesktopApp:
         self.render_current_section()
 
     def _tick(self) -> None:
+        self._tick_job = None
         if self._stop_event.is_set():
             return
         try:
@@ -2113,7 +2193,7 @@ class ArgusDesktopApp:
                     self._update_settings_view()
             self._refresh_footer()
         finally:
-            if not self._stop_event.is_set():
+            if not self._stop_event.is_set() and self._tick_job is None:
                 self._tick_job = self.root.after(40, self._tick)
 
     def run(self) -> None:
