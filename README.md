@@ -1,6 +1,9 @@
-# NRL_ARGUS (`v0.1.0-alpha`)
+# ARGUS REACH (`argus-reach-v1.0-prototype`)
 
-**Assistive Eye-Gaze Patient Communication, Accessible Bilingual UI, Hand-Gesture Wheelchair Simulator, Caregiver Smartphone Hub, and Experimental Edge Safety Monitoring Platform**
+**Assistive Eye-Gaze Patient Communication (`Direct Four Cards`, `Guided Four Cards`, `Horizontal Two Cards`), Bilingual Classic Pro UI, Hand-Gesture V2 Wheelchair Simulator (`STOP` Physical Output), and LAN Caregiver IoT Dashboard**
+
+> **Quick Launch:** `bash scripts/launch_final_integration_test.sh`
+> See [INSTALLATION.md](INSTALLATION.md), [MODEL_MANIFEST.md](MODEL_MANIFEST.md), [ARCHITECTURE.md](ARCHITECTURE.md), [RELEASE_NOTES.md](RELEASE_NOTES.md), and [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md).
 
 ---
 

@@ -108,3 +108,9 @@ Thumbs.db
 __pycache__/
 *.pyc
 reports/system_test_results.json
+
+# --- Approved Active Runtime Models (tracked via Git LFS in private release repo) ---
+!models/gaze_net/ds_cnn_full/argus_gazenet_best.onnx
+!models/eye/face_landmarker.task
+!models/hand/hand_landmarker.task
+!models/hand/hand_mlp_v2_selected.npz

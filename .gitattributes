@@ -1,19 +1,4 @@
-# Consistent LF line endings across Linux, Raspberry Pi OS, and GitHub CI
-* text=auto eol=lf
-
-*.py text eol=lf
-*.sh text eol=lf
-*.md text eol=lf
-*.json text eol=lf
-*.yml text eol=lf
-*.yaml text eol=lf
-*.txt text eol=lf
-*.ipynb text eol=lf
-
-# Binary files
-*.png binary
-*.zip binary
-*.pt binary
-*.onnx binary
-*.task binary
-*.npz binary
+models/gaze_net/ds_cnn_full/argus_gazenet_best.onnx filter=lfs diff=lfs merge=lfs -text
+models/eye/face_landmarker.task filter=lfs diff=lfs merge=lfs -text
+models/hand/hand_landmarker.task filter=lfs diff=lfs merge=lfs -text
+models/hand/hand_mlp_v2_selected.npz filter=lfs diff=lfs merge=lfs -text
