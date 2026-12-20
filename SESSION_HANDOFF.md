@@ -1,24 +1,24 @@
-# ARGUS REACH — Session Handoff (Final Working Release & Software Freeze)
+# ARGUS REACH — Session Handoff (Permanent Direct Four Cards Startup Fix)
 
-- **Timestamp:** `2026-12-20T20:55:00+05:30`
+- **Timestamp:** `2026-12-20T21:12:00+05:30`
 - **Active Directory:** `/home/dipesh/Documents/Raghav/NRL_ARGUS_REACH_FINAL/integration_staging`
-- **Branch / Tag:** `upgrade/final-gaze-precision` / `argus-reach-v1.0-prototype`
-- **Pre-Freeze Backup:** `_safe_backups/ARGUS_FINAL_WORKING_RELEASE_20261220` (`CHECKSUM_VERIFY=OK`)
-- **Final Frozen Backup:** `_safe_backups/ARGUS_FINAL_WORKING_RELEASE_20261220_FROZEN`
-- **Historical Baseline (Untouched):** `/home/dipesh/Documents/Raghav/NRL_ARGUS_REACH_FINAL/candidates/dec09_p28_v4` (`3ae951b`)
-- **Release Promotion:** NOT promoted to `restored_app` (awaiting operator restart acceptance).
+- **Branch:** `upgrade/final-gaze-precision` (new checkpoint after `bfb657ab9891aa7372a4e2ccf1dd929ab039e312`; existing tag `argus-reach-v1.0-prototype` preserved untouched)
+- **Pre-Fix Backup:** `_safe_backups/ARGUS_BEFORE_DIRECT4_STARTUP_FIX_20261220_210300` (`CHECKSUM_VERIFY=OK`)
+- **Release Backups Preserved:** `ARGUS_FINAL_WORKING_RELEASE_20261220`, `ARGUS_FINAL_WORKING_RELEASE_20261220_FROZEN`
+- **Release Promotion:** NOT promoted to `restored_app` (awaiting operator manual acceptance).
 - **Motor Safety:** Physical motor output locked to `STOP`.
 
-## Factory Defaults & Automatic Restoration
-- Persisted factory defaults in [configs/desktop_ui_settings.json](file:///home/dipesh/Documents/Raghav/NRL_ARGUS_REACH_FINAL/integration_staging/configs/desktop_ui_settings.json) and `reset_settings_to_defaults()`:
-  `requested_layout="reach3"` (`Direct Four Cards`), `filter_profile="Responsive"`, `dwell_seconds=2.5`, `theme="light"`, `language="en_hi"`, `text_scale_pct=100`, `simple_mode=True`, `camera_preview_enabled=False`, `tts_enabled=True`, `auto_scan_enabled=False`, `guided_four_card_enabled=True` (temporary fallback without overwriting `requested_layout`).
-- Saved `p001` calibration profile (`focus4_approved: true`, RMSE `0.183`, Horiz `100%`, Quad `100%`) auto-restores on startup and activates `Direct Four Cards` (`horizontal_only=False`) with `Responsive` filter.
+## Startup Defect & Permanent Fix
+1. **CLI Filter Override ([scripts/run_argus_unified.py](file:///home/dipesh/Documents/Raghav/NRL_ARGUS_REACH_FINAL/integration_staging/scripts/run_argus_unified.py)):** `--filter-profile` defaulted to `"Original"` and overwrote `app.settings.filter_profile = boundary.filter_profile`, discarding the persisted `"Responsive"` profile in `configs/desktop_ui_settings.json`. Changed `--filter-profile` default to `None` so persisted settings are preserved unless explicitly overridden, and added `[ARGUS GAZE]` startup logging of profile, requested/effective layout, `HorizontalOnly`, `Filter`, and any fallback reason.
+2. **4-Card Profile Protection ([src/runtime/live_gaze_controller.py](file:///home/dipesh/Documents/Raghav/NRL_ARGUS_REACH_FINAL/integration_staging/src/runtime/live_gaze_controller.py)):** Guarded `_finalize_calibration()` so a noisy recalibration that fails `focus4_approved` never overwrites an existing compatible `focus4_approved=True` profile on disk.
+3. **Restored Operator Calibration & Settings:** Restored verified `p001` calibration (`RMSE=0.183`, `Horiz=100%`, `Quad=100%`, `focus4_approved=true`) and `configs/desktop_ui_settings.json` (`requested_layout="reach3"`, `filter_profile="Responsive"`).
 
 ## Verification
-- **3-Cycle Restart Test (`tests.test_final_release_restart`):** **2/2 PASS** (`9.431s`).
-- **3-Cycle Live Hardware Webcam (`/dev/video0`):** **3/3 PASS** (`cal=True`, `active_layout=reach3`, `horiz_only=False`, `filter=Responsive`, `CAMERA_FREE`).
-- **Full Suite (`unittest discover -s tests`):** **341 run (`177.545s`) — 337 passed, 1 skipped, 3 failures** (1 pre-existing legacy `models/gaze/gaze_calibration.json` assertion, 1 legacy `1.5s` reset default assertion in `test_final_intelligence_upgrade.py:290`, 1 transient Tk canvas timing race in `test_classic_pro_gaze_recovery.py:214` which passed **5/5** standalone in `2.054s`).
-- **Release Docs:** [FINAL_RELEASE_REPORT.md](file:///home/dipesh/Documents/Raghav/NRL_ARGUS_REACH_FINAL/_recovery/antigravity/FINAL_RELEASE_REPORT.md) and [FINAL_RESTORE_GUIDE.md](file:///home/dipesh/Documents/Raghav/NRL_ARGUS_REACH_FINAL/_recovery/antigravity/FINAL_RESTORE_GUIDE.md).
+- **Real Launcher (`bash scripts/launch_final_integration_test.sh`, bounded 7s):**
+  `[ARGUS GAZE] Profile=LARGE_TARGET_FALLBACK (RMSE=0.1830) | Requested=reach3 | Effective=reach3 (LIVE_FOUR_CARD) | HorizontalOnly=False | Filter=Responsive`
+  `CAMERA_FREE`, `Motors=STOP`.
+- **Regression Suite** (`test_final_release_restart`, `test_direct_four_card_fix`, `test_final_gaze_precision`, `test_classic_pro_gaze_recovery`): **16/16 PASS** (`7.373s`).
+- **Protected Model Checksums:** Verified unchanged.
 
 ## Launch Command
 ```bash

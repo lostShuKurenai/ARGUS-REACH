@@ -748,6 +748,32 @@ class LiveGazeController:
                     self.app.set_gaze_qualification(qualified=False, layouts=())
                 return
 
+            # Never overwrite an already-verified 4-card calibration with a horizontal-only fallback
+            prev_valid = retain_previous_if_valid(
+                self.loaded_profile,
+                expected_backend=(self.gaze_eng.active_backend if self.gaze_eng else "gazenet_v4_onnx"),
+                expected_camera_signature=self.camera_signature,
+                expected_checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
+                expected_screen_geometry=self.screen_geometry,
+            )
+            if (
+                prev_valid is not None
+                and bool((prev_valid.get("layout_approvals") or {}).get("focus4_approved"))
+                and not bool(layout_matrix.get("focus4_approved"))
+            ):
+                self._apply_loaded_profile(prev_valid)
+                self.cal_state.result_state = "FAILED"
+                self.cal_state.result_rmse = float(metrics.screen_rmse_norm)
+                self.cal_state.result_horizontal_acc = float(layout_matrix["horizontal_accuracy"])
+                self.cal_state.result_quadrant_acc = float(layout_matrix["quadrant_accuracy"])
+                self.cal_state.result_weak_regions = tuple(layout_matrix.get("weak_regions") or ())
+                self.cal_state.result_message = (
+                    f"New 4-card fit did not qualify (Quad {layout_matrix['quadrant_accuracy']:.0%}, "
+                    f"RMSE {metrics.screen_rmse_norm:.3f}); kept previous verified 4-card calibration."
+                )
+                self.cal_state.status_text = "Kept previous verified 4-card calibration"
+                return
+
             dest = self.registry.save_profile(
                 cal,
                 user_id=self.user_id,

@@ -106,7 +106,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--headless", action="store_true", help="Run headless (no OpenCV window)")
     parser.add_argument("--smoke", action="store_true", help="Run one-shot startup/shutdown smoke check")
     parser.add_argument("--enable-lan", action="store_true", help="Bind Care server on LAN with auth token")
-    parser.add_argument("--filter-profile", default="Original", choices=("Original", "Balanced", "Stable", "Responsive", "baseline", "steady"))
+    parser.add_argument("--filter-profile", default=None, choices=("Original", "Balanced", "Stable", "Smooth", "Responsive", "baseline", "steady"))
     parser.add_argument("--ui", default="desktop", choices=("desktop", "opencv"), help="GUI frontend (default: desktop)")
     parser.add_argument("--fullscreen", action="store_true", help="Launch desktop UI fullscreen")
     parser.add_argument("--demo-eye", action="store_true", help="Eye Gaze + IoT demo mode (isolated DB + Brave auto-open)")
@@ -117,7 +117,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--preview", action="store_true", help="Start in mouse/keyboard UI preview instead of live eye mode")
     args = parser.parse_args(argv)
 
-    boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=args.filter_profile))
+    boundary = (
+        GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=args.filter_profile))
+        if args.filter_profile is not None
+        else None
+    )
     if args.db_path:
         care_db: Optional[Path] = Path(args.db_path)
     elif args.final_integration:
@@ -137,7 +141,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         hand_engine=None,  # Lazy initialization when DRIVE is selected
         allow_care_port_fallback=True,
     )
-    app.settings.filter_profile = boundary.filter_profile
+    if args.filter_profile is not None and boundary is not None:
+        app.settings.filter_profile = boundary.filter_profile
     if args.demo_hand and not args.final_integration:
         app.switch_section("DRIVE")
     if (args.demo_eye or args.final_integration) and app.care_server is not None and not args.headless and not args.smoke:
@@ -183,6 +188,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             gaze_ctrl = LiveGazeController(app, camera_signature=cam_sig, screen_geometry="1280x840")
             if not args.demo_hand and cam_opened:
                 gaze_ctrl.initialize()
+                eff_lay, eff_kind, eff_reason = app.effective_ask_layout()
+                print(
+                    f"[ARGUS GAZE] Profile={gaze_ctrl.cal_state.last_summary} | "
+                    f"Requested={app.settings.requested_layout} | Effective={eff_lay or 'NONE'} ({eff_kind}) | "
+                    f"HorizontalOnly={app.gaze_boundary.config.horizontal_only} | Filter={app.gaze_boundary.filter_profile}"
+                    + (f" | Reason={eff_reason}" if eff_reason else "")
+                )
 
             desktop: Optional[ArgusDesktopApp] = None
 
