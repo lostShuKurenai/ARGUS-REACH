@@ -397,6 +397,9 @@ class ArgusDesktopApp:
         self._cursor_render_xy: Optional[Tuple[float, float]] = None
         self._selection_pulse_until: float = 0.0
         self._cal_progress_bar: Optional[Tuple[int, int, int, int, int]] = None
+        self._guided_stage: int = 1
+        self._guided_row: Optional[int] = None
+        self._guided_stage2_started_s: float = 0.0
         self.nav_canvases: Dict[str, tk.Canvas] = {}
 
         self._build_shell()
@@ -411,6 +414,7 @@ class ArgusDesktopApp:
         self.font_card.configure(size=-max(18, round(24 * scale)))
         self.font_hindi.configure(size=-max(14, round(17 * scale)))
         self.font_sub.configure(size=-max(13, round(15 * scale)))
+        self.font_small.configure(size=-max(11, round(13 * scale)))
 
     def _load_classic_pro_assets(self) -> None:
         asset_dir = Path("assets/ui/classic_pro")
@@ -588,14 +592,23 @@ class ArgusDesktopApp:
         if self.gaze_controller is not None and self.gaze_controller.cal_state.active:
             self.gaze_controller.cancel_calibration()
             self.render_current_section()
+        elif self._gaze_layout() == "guided4" and self._guided_stage == 2 and self.confirmation_target is None:
+            self._reset_guided_stage()
+            self._redraw_ask_canvas()
         else:
             self.cancel_confirmation(reason="manual_escape")
+
+    def _reset_guided_stage(self) -> None:
+        self._guided_stage = 1
+        self._guided_row = None
+        self._guided_stage2_started_s = 0.0
 
     def start_calibration(self, mode: str = "full_16") -> None:
         self.select_section("ASK")
         if self.gaze_controller is not None:
             self.mouse_preview_four_card = False
             self._preview_dismissed = True
+            self._reset_guided_stage()
             self.cancel_confirmation(reason="calibration_started")
             self.gaze_controller.start_calibration(mode)
             self.render_current_section()
@@ -622,6 +635,7 @@ class ArgusDesktopApp:
     def select_section(self, section: str) -> None:
         if section != self.app.active_section:
             self.cancel_confirmation(reason="section_change")
+            self._reset_guided_stage()
             self._drive_armed = False
             self._drive_sample = None
         self.app.switch_section(section)
@@ -642,10 +656,8 @@ class ArgusDesktopApp:
         self._publish_gaze_targets(())
 
     def _gaze_layout(self) -> str:
-        settings = self.app.settings
-        if not settings.gaze_qualified or settings.active_layout not in settings.qualified_layouts:
-            return ""
-        return settings.active_layout
+        eff, _kind, _reason = self.app.effective_ask_layout()
+        return eff
 
     def _previewing(self) -> bool:
         return self.mouse_preview_four_card or (
@@ -653,15 +665,17 @@ class ArgusDesktopApp:
         )
 
     def _cards_per_page(self) -> int:
-        return 4 if self._previewing() or self._gaze_layout() in ("reach3", "focus4", "continuous") else 2
+        return 4 if self._previewing() or self._gaze_layout() in ("reach3", "focus4", "continuous", "guided4") else 2
 
     def _interaction_mode(self) -> str:
         if self._previewing():
-            return "SIMULATED preview"
-        layout = self._gaze_layout()
-        if not layout:
-            return "Mouse and keyboard · Calibration required"
-        return "Four-card gaze" if self._cards_per_page() == 4 else "Horizontal gaze"
+            return "Visual Preview"
+        _eff, kind, _reason = self.app.effective_ask_layout()
+        return {
+            "LIVE_FOUR_CARD": "Live Four Cards",
+            "GUIDED_FOUR_CARD": "Guided Four Cards",
+            "LIVE_HORIZONTAL": "Live Horizontal Two Cards",
+        }.get(kind, "Calibration required")
 
     def _has_critical_error(self) -> bool:
         return any(word in self._camera_status_text.upper() for word in ("ERROR", "FAILED", "OFFLINE"))
@@ -878,6 +892,9 @@ class ArgusDesktopApp:
 
     def _require_release(self, label: str, *, horizontal: bool = False) -> None:
         rect = next((r for r in self._card_bounds_norm if r.label == label), None)
+        if rect is None:
+            with self._gaze_lock:
+                rect = next((r for r in self._gaze_targets if r.label == label), None)
         if rect and horizontal:
             rect = StickyTargetRect(rect.label, rect.x1, 0.0, rect.x2, 1.0)
         with self._gaze_lock:
@@ -902,7 +919,7 @@ class ArgusDesktopApp:
         cal_result = (calibration.result_state, calibration.result_message) if calibration else ("", "")
         signature = (w, h, self.theme_name, calibrating, self.rest_eyes_paused, self.confirmation_target,
                      self.ask_page, self._cards_per_page(), self._interaction_mode(), self.app.settings.language,
-                     self._diagnostics_enabled, cal_result)
+                     self._diagnostics_enabled, cal_result, self._guided_stage, self._guided_row)
         if signature != self._ask_geometry:
             self._ask_geometry = signature
             self._build_ask_items(c, w, h, calibrating)
@@ -973,17 +990,8 @@ class ArgusDesktopApp:
             self._preview_button.itemconfigure("caption", text="Exit preview" if preview else "4-card preview")
             dwell_s = self.app.settings.dwell_seconds
             cal_obj = self.gaze_controller.cal_state if self.gaze_controller else None
-            if cal_obj and cal_obj.result_state in ("FAILED", "REJECTED", "ERROR") and cal_obj.result_message:
-                hint_txt = f"{cal_obj.result_message}  (Press H for Horizontal calibration)"
-            elif cal_obj and cal_obj.result_state == "QUALIFIED" and cal_obj.result_message:
-                hint_txt = f"{cal_obj.result_message}  ·  Dwell {dwell_s:.1f}s to select"
-            elif preview:
-                hint_txt = "UI preview (4 cards) · Click, keyboard, or Exit preview for live camera"
-            elif not self._gaze_layout():
-                hint_txt = "Live camera active · Press Calibrate [C] or [H] to enable gaze selection (or click 1–4)"
-            else:
-                hint_txt = f"Live gaze active · Dwell on a card for {dwell_s:.1f}s, then confirm"
-            self._ask_hint.configure(text=hint_txt)
+            eff_lay = self._gaze_layout()
+            guided_labels: Tuple[str, ...] = ()
             gap = 14
             half = (w - gap - 4) / 2
             if self._cards_per_page() == 4:
@@ -991,6 +999,7 @@ class ArgusDesktopApp:
                 self._update_page_segments(ASK_PAGE_GROUPS[p_idx][0], p_idx, len(ASK_SIX_PAGES))
                 height = (h - gap - 4) / 2
                 labels = ASK_SIX_PAGES[p_idx]
+                guided_labels = labels
                 for i, label in enumerate(labels):
                     row, col = divmod(i, 2)
                     x, y = 2 + col * (half + gap), 2 + row * (height + gap)
@@ -1003,10 +1012,42 @@ class ArgusDesktopApp:
                 y = (h - height) / 2
                 for k_i, (x, name) in enumerate(((2, label), (half + gap + 2, "Next")), 1):
                     self._build_card(c, name, (x, y, x + half, y + height), w, h, key_num=k_i)
-        targets = tuple(self._card_bounds_norm) if self._gaze_layout() and not self._previewing() else ()
-        if self.confirmation_target:
-            # Confirmation accepts a horizontal choice for either calibration mode.
-            targets = tuple(StickyTargetRect(r.label, r.x1, 0.0, r.x2, 1.0) for r in targets)
+            if cal_obj and cal_obj.result_state in ("FAILED", "REJECTED", "ERROR") and cal_obj.result_message:
+                hint_txt = f"{cal_obj.result_message}  (Press H for Horizontal or 4 for Guided 4-Card)"
+            elif eff_lay == "guided4" and not preview and len(guided_labels) == 4:
+                if self._guided_stage == 2 and self._guided_row in (0, 1):
+                    r_cards = guided_labels[self._guided_row * 2 : self._guided_row * 2 + 2]
+                    hint_txt = f"Guided 4-Card (Step 2/2) · Look LEFT for {r_cards[0]} · Look RIGHT for {r_cards[1]}"
+                else:
+                    hint_txt = f"Guided 4-Card (Step 1/2) · Look LEFT for {guided_labels[0]}/{guided_labels[1]} · Look RIGHT for {guided_labels[2]}/{guided_labels[3]}"
+            elif cal_obj and cal_obj.result_state == "QUALIFIED" and cal_obj.result_message:
+                hint_txt = f"{cal_obj.result_message}  ·  Dwell {dwell_s:.1f}s to select"
+            elif preview:
+                hint_txt = "Visual preview (4 cards) · Click, keyboard, or Exit preview for live camera"
+            elif not eff_lay:
+                hint_txt = "Live camera active · Press [4] 4-Card Cal, [C] 16-Pt Cal, or [H] Horizontal Cal"
+            else:
+                hint_txt = f"{self._interaction_mode()} · Dwell on a card for {dwell_s:.1f}s, then confirm"
+            self._ask_hint.configure(text=hint_txt)
+        targets: Tuple[StickyTargetRect, ...] = ()
+        eff_lay = self._gaze_layout()
+        if eff_lay and not self._previewing():
+            if self.confirmation_target:
+                targets = tuple(StickyTargetRect(r.label, r.x1, 0.0, r.x2, 1.0) for r in self._card_bounds_norm)
+            elif eff_lay == "guided4" and len(self._card_bounds_norm) == 4:
+                if self._guided_stage == 2 and self._guided_row in (0, 1):
+                    row_rects = self._card_bounds_norm[self._guided_row * 2 : self._guided_row * 2 + 2]
+                    targets = (
+                        StickyTargetRect(row_rects[0].label, 0.0, 0.0, 0.50, 1.0),
+                        StickyTargetRect(row_rects[1].label, 0.50, 0.0, 1.0, 1.0),
+                    )
+                else:
+                    targets = (
+                        StickyTargetRect("__ROW_TOP__", 0.0, 0.0, 0.50, 1.0),
+                        StickyTargetRect("__ROW_BOTTOM__", 0.50, 0.0, 1.0, 1.0),
+                    )
+            else:
+                targets = tuple(self._card_bounds_norm)
         self._publish_gaze_targets(targets)
         if self._diagnostics_enabled and not calibrating:
             dx1, dy1, dx2, dy2 = max(12, w - 350), max(12, h - 188), w - 12, h - 12
@@ -1170,26 +1211,40 @@ class ArgusDesktopApp:
                 c.coords(center, x - 7, y - 7, x + 7, y + 7)
                 c.itemconfigure(center, fill=pal["lime"] if calibration.sampling else pal["accent"])
             return
-        gaze_enabled = bool(self._gaze_layout()) and not self._previewing()
-        focused = (gs.active_target if gaze_enabled else None) or self._keyboard_card
-        for label, (shape, _icons, progress, (x1, y, x2), fill, border, _icon, accent, (ring_bg, ring_arc)) in self._cards.items():
-            active = focused == label
-            if self._card_focus is None or focused != self._card_focus:
-                c.itemconfigure(
-                    shape,
-                    fill=pal["card_active"] if active and not self.confirmation_target else fill,
-                    outline=accent if active else border,
-                    width=3 if active else (2 if label in ("Pain", "Help") else 1),
-                )
-            amount = round(gs.dwell_progress, 2) if gaze_enabled and gs.active_target == label else 0.0
-            if self._card_progress is None or self._card_progress != (gs.active_target, round(gs.dwell_progress, 2)):
-                c.itemconfigure(progress, state="normal" if amount else "hidden")
-                c.itemconfigure(ring_bg, state="normal" if amount else "hidden")
-                c.itemconfigure(ring_arc, state="normal" if amount else "hidden")
-                if amount:
-                    c.coords(progress, x1, y, x1 + (x2 - x1) * amount, y)
-                    c.itemconfigure(ring_arc, extent=-359.0 * min(1.0, amount))
-        self._card_focus = focused or ""
+        eff_lay = self._gaze_layout()
+        gaze_enabled = bool(eff_lay) and not self._previewing()
+        guided_active = gaze_enabled and eff_lay == "guided4" and not self.confirmation_target and len(self._cards) == 4
+        card_keys = list(self._cards.keys())
+        focused_targets: Tuple[str, ...] = ()
+        if guided_active:
+            if self._guided_stage == 1:
+                if gs.active_target == "__ROW_TOP__":
+                    focused_targets = tuple(card_keys[:2])
+                elif gs.active_target == "__ROW_BOTTOM__":
+                    focused_targets = tuple(card_keys[2:])
+            elif self._guided_stage == 2 and self._guided_row in (0, 1):
+                if gs.active_target in card_keys[self._guided_row * 2 : self._guided_row * 2 + 2]:
+                    focused_targets = (str(gs.active_target),)
+        focused = (gs.active_target if (gaze_enabled and not guided_active) else None) or self._keyboard_card
+        for idx_c, (label, (shape, _icons, progress, (x1, y, x2), fill, border, _icon, accent, (ring_bg, ring_arc))) in enumerate(self._cards.items()):
+            in_dim_row = guided_active and self._guided_stage == 2 and self._guided_row in (0, 1) and (idx_c // 2) != self._guided_row
+            active = (label in focused_targets) if guided_active else (focused == label)
+            card_fill = pal["bg"] if in_dim_row else (pal["card_active"] if active and not self.confirmation_target else fill)
+            c.itemconfigure(
+                shape,
+                fill=card_fill,
+                outline=accent if active else border,
+                width=3 if active else (2 if label in ("Pain", "Help") else 1),
+            )
+            is_prog_target = (label in focused_targets) if guided_active else (gaze_enabled and gs.active_target == label)
+            amount = round(gs.dwell_progress, 2) if is_prog_target else 0.0
+            c.itemconfigure(progress, state="normal" if amount else "hidden")
+            c.itemconfigure(ring_bg, state="normal" if amount else "hidden")
+            c.itemconfigure(ring_arc, state="normal" if amount else "hidden")
+            if amount:
+                c.coords(progress, x1, y, x1 + (x2 - x1) * amount, y)
+                c.itemconfigure(ring_arc, extent=-359.0 * min(1.0, amount))
+        self._card_focus = ("|".join(focused_targets) if guided_active else (focused or ""))
         self._card_progress = (gs.active_target, round(gs.dwell_progress, 2))
         if self._countdown is not None:
             seconds = max(0, math.ceil(self.app.settings.confirmation_timeout_s - (time.monotonic() - self.confirmation_started_s)))
@@ -1292,6 +1347,7 @@ class ArgusDesktopApp:
         total = len(ASK_SIX_PAGES) if self._cards_per_page() == 4 else len(ASK_HORIZONTAL_ITEMS)
         self.ask_page = (self.ask_page + delta) % total
         self._keyboard_card = None
+        self._reset_guided_stage()
         self.app.ask_feedback = ""
         self._reset_ask_dwell()
         self._redraw_ask_canvas()
@@ -1303,6 +1359,7 @@ class ArgusDesktopApp:
 
     def _toggle_rest_eyes(self) -> None:
         self.rest_eyes_paused = not self.rest_eyes_paused
+        self._reset_guided_stage()
         self.cancel_confirmation(reason="eyes_resting")
         self.render_current_section()
         self._ask_canvas.focus_set()
@@ -1310,6 +1367,7 @@ class ArgusDesktopApp:
     def begin_confirmation(self, label: str, *, source: str = "ui_click") -> None:
         if source == "gaze" and (self._previewing() or not self._gaze_layout()):
             return
+        self._reset_guided_stage()
         if label in ("Next", "Previous"):
             if source == "gaze":
                 self._selection_pulse_until = time.monotonic() + 0.30
@@ -1803,12 +1861,19 @@ class ArgusDesktopApp:
         ))
 
         p11 = card(1, 1, "Board", "Card layout")
-        cur_lay = self._gaze_layout() or self.app.settings.active_layout
+        req_lay = self.app.settings.requested_layout
+        eff_lay, eff_kind, eff_reason = self.app.effective_ask_layout()
         opt_row(p11, (
-            ("Four cards", lambda: self._set_card_layout("reach3"), cur_lay == "reach3" and not self.mouse_preview_four_card),
-            ("Focus 4", lambda: self._set_card_layout("focus4"), cur_lay == "focus4"),
-            ("Two cards", lambda: self._set_card_layout("reach_horizontal"), cur_lay in ("reach_horizontal", "horizontal2")),
+            ("Four cards", lambda: self._set_card_layout("reach3"), req_lay in ("reach3", "focus4")),
+            ("Guided 4", lambda: self._set_card_layout("guided4"), req_lay == "guided4"),
+            ("Two cards", lambda: self._set_card_layout("reach_horizontal"), req_lay in ("reach_horizontal", "horizontal2")),
         ))
+        self._settings_layout_info = self._label(p11, "", self.font_small, tone="muted")
+        self._settings_layout_info.configure(font=(self.ui_font_family, 10))
+        self._settings_layout_info.pack(anchor="w", pady=(3, 0))
+        if eff_kind not in ("LIVE_FOUR_CARD",):
+            self._button(p11, "Recalibrate 4-Card [4]", lambda: self.start_calibration("four_target"),
+                         width=170, height=26, background="card").pack(anchor="w", pady=(2, 0))
 
         p12 = card(1, 2, "Scanning", "Auto page scan")
         opt_row(p12, (
@@ -1824,9 +1889,11 @@ class ArgusDesktopApp:
         ))
         self._settings_preview_label = None
         if self.app.settings.camera_preview_enabled:
-            self._settings_preview_label = tk.Canvas(p20, width=180, height=58, bg="#0E1521", highlightthickness=0)
+            self._settings_preview_label = tk.Canvas(p20, width=180, height=54, bg="#0E1521", highlightthickness=0)
             self._settings_preview_label.pack(pady=(4, 0))
-            self._settings_preview_img_id = self._settings_preview_label.create_image(90, 29)
+            self._settings_preview_img_id = self._settings_preview_label.create_image(90, 27)
+            if self._camera_step_fn is None:
+                self._settings_preview_label.create_text(90, 27, text="Camera offline", fill="#94A3B8", font=(self.ui_font_family, 10))
 
         p21 = card(2, 1, "Voice", "Spoken requests")
         opt_row(p21, (
@@ -1842,14 +1909,15 @@ class ArgusDesktopApp:
 
         # Row 3: Diagnostics & Calibration | Care dashboard | Emergency stop
         p30 = card(3, 0, "Tools", "Diagnostics & Filter")
-        self._settings_metrics = self._label(p30, "", (self.ui_font_family, 11), tone="muted")
+        self._settings_metrics = self._label(p30, "", (self.ui_font_family, 10), tone="muted")
         self._settings_metrics.pack(anchor="w")
-        self._settings_gaze = self._label(p30, "", (self.ui_font_family, 11), tone="muted")
+        self._settings_gaze = self._label(p30, "", (self.ui_font_family, 10), tone="muted")
         self._settings_gaze.pack(anchor="w")
         opt_row(p30, (
-            ("Cal [C]", lambda: self.start_calibration("full_16"), False),
+            ("4-Card [4]", lambda: self.start_calibration("four_target"), False),
             ("Horiz [H]", lambda: self.start_calibration("horizontal"), False),
             (f"Filter: {self.app.settings.filter_profile}", lambda: self.cycle_filter_profile(), True),
+            ("Diag [D]", self._toggle_diagnostics, self._diagnostics_enabled),
         ))
 
         p31 = card(3, 1, "Dashboard", "Care dashboard")
@@ -1857,29 +1925,55 @@ class ArgusDesktopApp:
         self._label(p31, "Open in browser on this machine", (self.ui_font_family, 10), tone="muted").pack(anchor="w", pady=(0, 2))
         self._button(p31, "Open in Brave", self._open_care, width=156, height=32, selected=True, background="card").pack(anchor="w")
 
-        p32 = card(3, 2, "Safety", "Emergency stop")
-        self._label(p32, "Drive control · Physical motors: STOP", (self.ui_font_family, 11), tone="muted").pack(anchor="w", pady=(0, 3))
+        p32 = card(3, 2, "Safety", "Emergency stop & defaults")
+        self._label(p32, "Drive control · Physical motors: STOP", (self.ui_font_family, 10), tone="muted").pack(anchor="w", pady=(0, 3))
         opt_row(p32, (
             ("E-STOP", self._stop_drive, False),
             ("Reset [R]", self._reset_drive, False),
+            ("Defaults", self._reset_settings_defaults, False),
         ))
         self._update_settings_view()
 
     def _update_settings_view(self) -> None:
         controller = self.gaze_controller
         summary = controller.cal_state.last_summary if controller else ""
-        layout = self._gaze_layout()
+        eff_lay, eff_kind, eff_reason = self.app.effective_ask_layout()
+        req_lay = self.app.settings.requested_layout
+        names = {
+            "reach3": "Four Cards",
+            "focus4": "Four Cards",
+            "guided4": "Guided 4 Cards",
+            "reach_horizontal": "Two Cards",
+            "horizontal2": "Two Cards",
+            "continuous": "Four Cards",
+        }
+        req_name = names.get(req_lay, req_lay)
+        eff_name = {
+            "LIVE_FOUR_CARD": "Live Four Cards",
+            "GUIDED_FOUR_CARD": "Guided Four Cards",
+            "LIVE_HORIZONTAL": "Live Horizontal Two Cards",
+        }.get(eff_kind, "Calibration Required")
+        layout_msg = f"Req: {req_name} · Eff: {eff_name}" + (f" ({eff_reason})" if eff_reason else "")
         qualification = {"reach3": "Four targets qualified", "focus4": "Four targets qualified",
                          "continuous": "Vertical and horizontal qualified", "horizontal2": "Horizontal qualified",
-                         "reach_horizontal": "Horizontal qualified"}.get(layout, "Calibration required")
+                         "reach_horizontal": "Horizontal qualified", "guided4": "Guided 4 (horizontal qualified)"}.get(eff_lay, "Calibration required")
         telemetry = self.app.telemetry
-        values = (
+        values = [
             (self._settings_gaze, f"{qualification} · {summary or 'Uncalibrated'}"),
             (self._settings_metrics, f"{self._camera_status_text} · {telemetry.fps:.1f} FPS · Gaze {telemetry.gaze_latency_ms:.1f}ms · RAM {telemetry.ram_mb:.0f}MB"),
-        )
+        ]
+        if hasattr(self, "_settings_layout_info") and self._settings_layout_info.winfo_exists():
+            values.append((self._settings_layout_info, layout_msg))
         for widget, value in values:
             if widget.cget("text") != value:
                 widget.configure(text=value)
+
+    def _reset_settings_defaults(self) -> None:
+        self.app.reset_settings_to_defaults()
+        self.theme_name = self.app.settings.theme
+        self._apply_text_scale()
+        self._reset_guided_stage()
+        self.render_current_section()
 
     def _toggle_mouse_preview(self) -> None:
         self.mouse_preview_four_card = not self._previewing()
@@ -1913,9 +2007,18 @@ class ArgusDesktopApp:
         self.render_current_section()
 
     def _set_card_layout(self, layout: str) -> None:
+        if layout == "guided4":
+            self.app.settings.guided_four_card_enabled = True
+        elif layout == "reach_horizontal":
+            self.app.settings.guided_four_card_enabled = False
         ok = self.app.select_ask_layout(layout)
-        if not ok and layout in ("reach3", "focus4"):
-            self.app.ask_feedback = "Calibration required for 4-card gaze; using horizontal/preview."
+        eff_lay, _kind, reason = self.app.effective_ask_layout()
+        self.app.save_settings()
+        self._reset_guided_stage()
+        if not ok:
+            self.app.ask_feedback = reason or f"Using {eff_lay or 'horizontal/preview'} until 4-card calibration passes."
+        else:
+            self.app.ask_feedback = ""
         self.render_current_section()
 
     def _set_bool_setting(self, attr: str, value: bool) -> None:
@@ -1955,8 +2058,18 @@ class ArgusDesktopApp:
                     if now - self._last_auto_scan_s >= 2.2:
                         self._last_auto_scan_s = now
                         self._move_card_focus(1)
+                if self._gaze_layout() == "guided4" and self._guided_stage == 2 and self.confirmation_target is None:
+                    if gs.tracking_state == "TRACKING_LOST" or (now - self._guided_stage2_started_s) >= 12.0:
+                        self._reset_guided_stage()
                 if trigger and not self.rest_eyes_paused and not calibrating and self._gaze_layout() and not self._previewing():
-                    if self.confirmation_target is None and any(r.label == trigger for r in self._card_bounds_norm):
+                    if self.confirmation_target is None and trigger in ("__ROW_TOP__", "__ROW_BOTTOM__"):
+                        self._guided_row = 0 if trigger == "__ROW_TOP__" else 1
+                        self._guided_stage = 2
+                        self._guided_stage2_started_s = now
+                        self._selection_pulse_until = now + 0.25
+                        self._require_release(trigger, horizontal=True)
+                        self._reset_ask_dwell()
+                    elif self.confirmation_target is None and any(r.label == trigger for r in self._card_bounds_norm):
                         self.begin_confirmation(trigger, source="gaze")
                     elif self.confirmation_target is not None and trigger == "Confirm":
                         self.confirm_pending(source="gaze")
@@ -1968,7 +2081,7 @@ class ArgusDesktopApp:
             elif section == "SETTINGS" and self._settings_preview_label is not None and self._drive_sample is not None:
                 frame = self._drive_sample[0]
                 if frame is not None and self._settings_preview_label.winfo_exists():
-                    rgb = cv2.cvtColor(cv2.resize(cv2.flip(frame, 1), (180, 58)), cv2.COLOR_BGR2RGB)
+                    rgb = cv2.cvtColor(cv2.resize(cv2.flip(frame, 1), (180, 54)), cv2.COLOR_BGR2RGB)
                     self._settings_preview_photo = ImageTk.PhotoImage(Image.fromarray(rgb), master=self.root)
                     self._settings_preview_label.itemconfigure(self._settings_preview_img_id, image=self._settings_preview_photo)
             if now - self._last_telemetry_refresh >= .5:

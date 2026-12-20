@@ -140,7 +140,7 @@ class MediaPipeFaceLandmarker:
         timestamp_ms = self._next_monotonic_timestamp_ms(frame.timestamp_s)
 
         try:
-            rgb = np.ascontiguousarray(cv2.cvtColor(frame.data, cv2.COLOR_BGR2RGB))
+            rgb = cv2.cvtColor(frame.data, cv2.COLOR_BGR2RGB)
             if self._landmarker_factory is not None:
                 mp_image = rgb
             else:

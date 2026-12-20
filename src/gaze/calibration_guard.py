@@ -18,6 +18,7 @@ from src.gaze.screen_calibration import (
     LinearRidgeScreenCalibrator,
     RidgeScreenCalibrator,
     RobustHuberScreenCalibrator,
+    VerticalCompensatedRidgeCalibrator,
 )
 
 
@@ -72,9 +73,16 @@ def grouped_visit_cv_select(
     builders = {
         "linear_ridge": lambda: LinearRidgeScreenCalibrator(alpha=0.25),
         "independent_xy_ridge": lambda: IndependentXYRidgeCalibrator(alpha_x=0.15, alpha_y=0.35),
+        "vertical_compensated_ridge": lambda: VerticalCompensatedRidgeCalibrator(alpha_x=0.25, alpha_y=0.35),
         "robust_regression": lambda: RobustHuberScreenCalibrator(alpha=0.35),
         "ridge_regression": lambda: RidgeScreenCalibrator(alpha=0.50),
     }
+
+    def _fit_candidate(make_fn: Any, fx: np.ndarray, fy: np.ndarray, fg: np.ndarray) -> Any:
+        cand = make_fn()
+        if isinstance(cand, VerticalCompensatedRidgeCalibrator):
+            return cand.fit(fx, fy, groups=fg)
+        return cand.fit(fx, fy)
 
     cv_scores: Dict[str, Dict[str, Any]] = {}
     if len(unique_visits) >= 3:
@@ -86,7 +94,7 @@ def grouped_visit_cv_select(
                 va_mask = vids == hold_v
                 if int(np.sum(tr_mask)) < 4 or int(np.sum(va_mask)) < 1:
                     continue
-                cal = make_fn().fit(X[tr_mask], Y[tr_mask])
+                cal = _fit_candidate(make_fn, X[tr_mask], Y[tr_mask], vids[tr_mask])
                 oof_preds.append(cal.predict(X[va_mask]))
                 oof_targets.append(Y[va_mask])
             if not oof_preds:
@@ -103,9 +111,9 @@ def grouped_visit_cv_select(
     elif cv_scores:
         best_name = min(cv_scores.keys(), key=lambda k: cv_scores[k]["rmse_norm"])
     else:
-        best_name = "robust_regression"
+        best_name = "vertical_compensated_ridge"
 
-    final_cal = builders[best_name]().fit(X, Y)
+    final_cal = _fit_candidate(builders[best_name], X, Y, vids)
     final_cal.gaze_backend = str(gaze_backend)
     return best_name, final_cal, cv_scores
 

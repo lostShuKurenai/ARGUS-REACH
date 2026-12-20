@@ -23,6 +23,7 @@ from src.gaze.screen_calibration import (
     HORIZONTAL_FIT_TARGETS,
     HORIZONTAL_VAL_TARGETS,
     INDEPENDENT_VALIDATION_TARGETS,
+    compute_four_card_diagnostics,
     evaluate_calibration_layout_matrix,
     evaluate_screen_calibrator,
     get_screen_calibration_targets,
@@ -55,7 +56,13 @@ class CalibrationUIState:
     result_mode: str = ""
     result_rmse: float = 0.0
     result_horizontal_acc: float = 0.0
+    result_vertical_acc: float = 0.0
     result_quadrant_acc: float = 0.0
+    result_balanced_acc: float = 0.0
+    result_neutral_false_rate: float = 0.0
+    result_rejection_rate: float = 0.0
+    result_per_card: Optional[Dict[str, Dict[str, float]]] = None
+    result_confusion_matrix: Optional[Dict[str, Dict[str, int]]] = None
     result_weak_regions: Tuple[str, ...] = ()
     result_message: str = ""
 
@@ -110,6 +117,12 @@ class LiveGazeController:
         self._fit_visits: List[int] = []
         self._val_feats: List[np.ndarray] = []
         self._val_xy: List[Tuple[float, float]] = []
+        self._neutral_feats: List[np.ndarray] = []
+        self._cal_ear_samples: List[float] = []
+        self._cal_attempts: int = 0
+        self._cal_rejects: int = 0
+        self.face_init_count: int = 0
+        self.gaze_init_count: int = 0
         self._settle_until_s: float = 0.0
         self._next_sample_s: float = 0.0
         self._prev_vec: Optional[Tuple[float, float, float, float]] = None
@@ -131,11 +144,13 @@ class LiveGazeController:
                 if not self.face_lm.initialize():
                     self.init_error = self.face_lm.last_error or "FaceLandmarker initialization failed"
                     return False
+                self.face_init_count += 1
             if self.gaze_eng is None:
                 self.gaze_eng = GazeInferenceEngine(GazeInferenceConfig(backend="gazenet_v4_onnx"))
                 if not self.gaze_eng.initialize():
                     self.init_error = self.gaze_eng.last_error or "GazeNet V4 ONNX initialization failed"
                     return False
+                self.gaze_init_count += 1
             self.load_compatible_calibration()
             self.init_error = None
             return True
@@ -187,10 +202,7 @@ class LiveGazeController:
 
         qualified = len(qualified_layouts) > 0
         self.app.set_gaze_qualification(qualified=qualified, layouts=tuple(qualified_layouts))
-        if "reach3" in qualified_layouts:
-            self.app.select_ask_layout("reach3")
-        elif "reach_horizontal" in qualified_layouts:
-            self.app.select_ask_layout("reach_horizontal")
+        self.app.sync_effective_layout()
         self.app.gaze_boundary.reset()
         self.app.sticky_focus.reset()
         self.reset_dwell()
@@ -209,22 +221,41 @@ class LiveGazeController:
         self._fit_visits.clear()
         self._val_feats.clear()
         self._val_xy.clear()
+        self._neutral_feats.clear()
+        self._cal_ear_samples.clear()
+        self._cal_attempts = 0
+        self._cal_rejects = 0
         self._prev_vec = None
 
         if mode == "horizontal":
             self._fit_targets = list(HORIZONTAL_FIT_TARGETS)
             self._val_targets = list(HORIZONTAL_VAL_TARGETS)
             needed = 8
-        elif mode == "four_target":
-            four = [
-                ("TOP_LEFT", 0.24, 0.34),
-                ("TOP_RIGHT", 0.76, 0.34),
-                ("BOTTOM_LEFT", 0.24, 0.76),
-                ("BOTTOM_RIGHT", 0.76, 0.76),
+        elif mode in ("four_target", "four_card"):
+            mode = "four_target"
+            c_pts = {
+                "NEUTRAL_CENTER": (0.50, 0.50),
+                "TOP_LEFT": (0.25, 0.28),
+                "TOP_RIGHT": (0.75, 0.28),
+                "BOTTOM_LEFT": (0.25, 0.72),
+                "BOTTOM_RIGHT": (0.75, 0.72),
+            }
+            self._fit_targets = [
+                (name, *c_pts[name])
+                for name in (
+                    "NEUTRAL_CENTER", "TOP_LEFT", "BOTTOM_RIGHT", "TOP_RIGHT", "BOTTOM_LEFT",
+                    "NEUTRAL_CENTER", "BOTTOM_RIGHT", "TOP_LEFT", "BOTTOM_LEFT", "TOP_RIGHT",
+                )
             ]
-            self._fit_targets = four * 2
-            self._val_targets = list(four)
-            needed = 6
+            self._val_targets = [
+                (name, *c_pts[name])
+                for name in (
+                    "TOP_LEFT", "BOTTOM_RIGHT", "TOP_RIGHT", "BOTTOM_LEFT",
+                    "TOP_RIGHT", "BOTTOM_LEFT", "TOP_LEFT", "BOTTOM_RIGHT",
+                    "NEUTRAL_CENTER",
+                )
+            ]
+            needed = 8
         else:
             self._fit_targets = list(get_screen_calibration_targets(16, randomize=True, seed=42))
             self._val_targets = list(INDEPENDENT_VALIDATION_TARGETS)
@@ -374,7 +405,7 @@ class LiveGazeController:
 
         raw_xy = (max(0.0, min(1.0, cal_xy[0])), max(0.0, min(1.0, cal_xy[1])))
         t_flt0 = time.perf_counter()
-        horiz_lock = self.app.settings.active_layout in ("reach_horizontal", "horizontal2")
+        horiz_lock = self.app.settings.active_layout in ("reach_horizontal", "horizontal2", "guided4")
         self.app.gaze_boundary.config = type(self.app.gaze_boundary.config)(
             filter_profile=self.app.gaze_boundary.filter_profile,
             clamp_bounds=self.app.gaze_boundary.config.clamp_bounds,
@@ -465,14 +496,17 @@ class LiveGazeController:
         if now < self._next_sample_s:
             return
         self.cal_state.sampling = True
+        self._cal_attempts += 1
         geom = getattr(lm_res, "eye_geometry", None)
         ok_q, reason, vec_c = check_sample_quality(
             geom,
             eye_state=eye_state,
             prev_vec=self._prev_vec,
+            min_ear=0.15,
             duplicate_eps=0.001,
         )
         if not ok_q or vec_c is None:
+            self._cal_rejects += 1
             self.cal_state.rejection_reason = str(reason)
             self._target_reject_count += 1
             if self._target_reject_count >= 25 or (now - self._target_started_s) > 12.0:
@@ -494,9 +528,13 @@ class LiveGazeController:
         feat_7d = np.asarray(feat, dtype=np.float32).reshape(-1)
         tx, ty = self.cal_state.target_xy
         if self.cal_state.stage == "FIT":
+            if geom is not None and geom.mean_ear is not None:
+                self._cal_ear_samples.append(float(geom.mean_ear))
             self._fit_feats.append(feat_7d)
             self._fit_xy.append((tx, ty))
             self._fit_visits.append(self.cal_state.target_index)
+        elif self.cal_state.target_label == "NEUTRAL_CENTER":
+            self._neutral_feats.append(feat_7d)
         else:
             self._val_feats.append(feat_7d)
             self._val_xy.append((tx, ty))
@@ -528,6 +566,8 @@ class LiveGazeController:
             self._next_sample_s = self._settle_until_s
             return
         if self.cal_state.stage == "FIT":
+            if len(self._cal_ear_samples) >= 12:
+                self.blink_detector.calibrate_ear_baseline(self._cal_ear_samples)
             self.cal_state.stage = "VAL"
             self.cal_state.target_index = 0
             self.cal_state.total_targets = len(self._val_targets)
@@ -604,6 +644,19 @@ class LiveGazeController:
                 Y_val,
                 fit_points_count=len(self._fit_targets),
             )
+            diag4 = compute_four_card_diagnostics(
+                cal,
+                X_val,
+                Y_val,
+                neutral_features=(np.asarray(self._neutral_feats, dtype=np.float32) if self._neutral_feats else None),
+            )
+            rej_rate = round(self._cal_rejects / max(1, self._cal_attempts), 4)
+            self.cal_state.result_vertical_acc = float(diag4["vertical_accuracy"])
+            self.cal_state.result_balanced_acc = float(diag4["quadrant_balanced_accuracy"])
+            self.cal_state.result_neutral_false_rate = float(diag4["neutral_false_activation"])
+            self.cal_state.result_rejection_rate = rej_rate
+            self.cal_state.result_per_card = diag4["per_card_metrics"]
+            self.cal_state.result_confusion_matrix = diag4["confusion_matrix"]
 
             # Reject collapsed/degenerate continuous fit unless horizontal validation genuinely holds
             if not health.valid and not layout_matrix["horizontal2_approved"]:
@@ -686,6 +739,16 @@ class LiveGazeController:
                 checkpoint_sha256=(self.gaze_eng.checkpoint_sha256 if self.gaze_eng else ""),
                 screen_geometry=self.screen_geometry,
                 preprocessing_version=V4_PREPROCESSING,
+                calibration_v4_metrics={
+                    "selected_calibrator": best_name,
+                    "horizontal_accuracy": diag4["horizontal_accuracy"],
+                    "vertical_accuracy": diag4["vertical_accuracy"],
+                    "quadrant_balanced_accuracy": diag4["quadrant_balanced_accuracy"],
+                    "neutral_false_activation": diag4["neutral_false_activation"],
+                    "tracking_rejection_rate": rej_rate,
+                    "per_card_metrics": diag4["per_card_metrics"],
+                    "confusion_matrix": diag4["confusion_matrix"],
+                },
                 layout_approvals=layout_matrix,
             )
             loaded = self.registry.load_profile(

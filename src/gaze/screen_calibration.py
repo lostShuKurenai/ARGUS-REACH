@@ -379,6 +379,156 @@ class IndependentXYRidgeCalibrator:
         return obj
 
 
+class VerticalCompensatedRidgeCalibrator:
+    """Axis-separated robust Ridge calibrator isolating vertical gaze features from horizontal pose noise.
+
+    For 7D hybrid features [v4_yaw, v4_pitch, iris_x, iris_y, head_yaw, head_pitch, head_roll]:
+      - X fits over full 7D with grouped-visit CV alpha selection.
+      - Y focuses on vertical cues (v4_pitch, iris_y, head_pitch) with 6x stronger penalty on
+        off-axis features (v4_yaw, iris_x, head_yaw, head_roll) and IRLS Huber robustness,
+        preventing quadratic/roll noise overfitting that breaks vertical quadrant separation.
+    """
+
+    calibrator_type = "vertical_compensated_ridge"
+
+    def __init__(self, alpha_x: float = 0.25, alpha_y: float = 0.35, delta: float = 0.08, n_iters: int = 5) -> None:
+        self.alpha_x = float(alpha_x)
+        self.alpha_y = float(alpha_y)
+        self.delta = float(delta)
+        self.n_iters = int(n_iters)
+        self._wx: Optional[np.ndarray] = None
+        self._wy: Optional[np.ndarray] = None
+        self._feat_mean: Optional[np.ndarray] = None
+        self._feat_std: Optional[np.ndarray] = None
+        self.input_dim: int = 7
+        self.schema_version: str = CURRENT_GAZE_CALIBRATION_SCHEMA
+        self.gaze_backend: str = "gazenet_v4_onnx"
+
+    @property
+    def is_fitted(self) -> bool:
+        return self._wx is not None and self._wy is not None and self._feat_mean is not None and self._feat_std is not None
+
+    def _design(self, features: np.ndarray, *, fit: bool = False) -> np.ndarray:
+        arr = np.asarray(features, dtype=np.float64)
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        if fit or self._feat_mean is None or self._feat_std is None:
+            self._feat_mean = np.mean(arr, axis=0)
+            self._feat_std = np.maximum(np.std(arr, axis=0), 1e-6)
+        normed = (arr - self._feat_mean) / self._feat_std
+        return np.column_stack((np.ones((len(normed), 1), dtype=np.float64), normed))
+
+    @staticmethod
+    def _reg_diag_x(dim: int, alpha: float) -> np.ndarray:
+        reg = float(alpha) * np.eye(dim, dtype=np.float64)
+        reg[0, 0] = 0.0
+        return reg
+
+    @staticmethod
+    def _reg_diag_y(dim: int, alpha: float) -> np.ndarray:
+        reg = float(alpha) * np.eye(dim, dtype=np.float64)
+        reg[0, 0] = 0.0
+        if dim >= 8:
+            for off_idx in (1, 3, 5, 7):
+                reg[off_idx, off_idx] = float(alpha) * 6.0
+        return reg
+
+    def _fit_irls(self, X: np.ndarray, target: np.ndarray, reg: np.ndarray) -> np.ndarray:
+        w = np.linalg.solve(X.T @ X + reg, X.T @ target)
+        for _ in range(self.n_iters):
+            res = np.abs(X @ w - target)
+            weights = np.where(res <= self.delta, 1.0, self.delta / np.maximum(res, 1e-8))
+            Xw = X * weights[:, None]
+            w = np.linalg.solve(Xw.T @ X + reg, Xw.T @ target)
+        return w
+
+    def fit(self, features: np.ndarray, screen_xy: np.ndarray, *, groups: Optional[Sequence[Any]] = None) -> "VerticalCompensatedRidgeCalibrator":
+        arr = np.asarray(features, dtype=np.float64)
+        if arr.ndim == 1:
+            arr = arr[None, :]
+        Y = np.asarray(screen_xy, dtype=np.float64)
+        self.input_dim = int(arr.shape[1])
+
+        if groups is None:
+            keys = [f"{round(float(x), 3)}_{round(float(y), 3)}" for x, y in Y]
+            _, grp = np.unique(keys, return_inverse=True)
+        else:
+            _, grp = np.unique(np.asarray(list(groups)), return_inverse=True)
+        uniq = np.unique(grp)
+
+        if len(uniq) >= 4:
+            best_ax, best_mx = self.alpha_x, float("inf")
+            best_ay, best_my = self.alpha_y, float("inf")
+            for alpha in (0.10, 0.25, 0.65, 1.5, 4.0):
+                ex, ey = [], []
+                for g in uniq:
+                    tr, va = grp != g, grp == g
+                    f_tr = arr[tr]
+                    m = np.mean(f_tr, axis=0)
+                    s = np.maximum(np.std(f_tr, axis=0), 1e-6)
+                    X_tr = np.column_stack((np.ones((int(np.sum(tr)), 1)), (f_tr - m) / s))
+                    X_va = np.column_stack((np.ones((int(np.sum(va)), 1)), (arr[va] - m) / s))
+                    wx = np.linalg.solve(X_tr.T @ X_tr + self._reg_diag_x(X_tr.shape[1], alpha), X_tr.T @ Y[tr, 0])
+                    wy = self._fit_irls(X_tr, Y[tr, 1], self._reg_diag_y(X_tr.shape[1], alpha))
+                    px = np.clip(X_va @ wx, 0.0, 1.0)
+                    py = np.clip(X_va @ wy, 0.0, 1.0)
+                    ex.extend(((px - Y[va, 0]) ** 2).tolist())
+                    ey.extend(((py - Y[va, 1]) ** 2).tolist())
+                if ex and float(np.mean(ex)) < best_mx:
+                    best_mx, best_ax = float(np.mean(ex)), alpha
+                if ey and float(np.mean(ey)) < best_my:
+                    best_my, best_ay = float(np.mean(ey)), alpha
+            self.alpha_x, self.alpha_y = best_ax, best_ay
+
+        X_all = self._design(arr, fit=True)
+        self._wx = np.linalg.solve(X_all.T @ X_all + self._reg_diag_x(X_all.shape[1], self.alpha_x), X_all.T @ Y[:, 0])
+        self._wy = self._fit_irls(X_all, Y[:, 1], self._reg_diag_y(X_all.shape[1], self.alpha_y))
+        return self
+
+    def predict(self, features: np.ndarray) -> np.ndarray:
+        if not self.is_fitted:
+            raise RuntimeError("VerticalCompensatedRidgeCalibrator must be fitted before predict()")
+        X = self._design(features, fit=False)
+        px = np.clip(X @ self._wx, 0.0, 1.0)  # type: ignore[operator]
+        py = np.clip(X @ self._wy, 0.0, 1.0)  # type: ignore[operator]
+        return np.column_stack((px, py)).astype(np.float32)
+
+    def to_dict(self) -> Dict[str, Any]:
+        if not self.is_fitted:
+            raise RuntimeError("Cannot serialize unfitted VerticalCompensatedRidgeCalibrator")
+        return {
+            "calibrator_type": self.calibrator_type,
+            "schema_version": self.schema_version,
+            "gaze_backend": self.gaze_backend,
+            "input_dim": int(self.input_dim),
+            "alpha_x": self.alpha_x,
+            "alpha_y": self.alpha_y,
+            "delta": self.delta,
+            "n_iters": self.n_iters,
+            "wx": self._wx.tolist(),  # type: ignore[union-attr]
+            "wy": self._wy.tolist(),  # type: ignore[union-attr]
+            "feat_mean": self._feat_mean.tolist(),  # type: ignore[union-attr]
+            "feat_std": self._feat_std.tolist(),  # type: ignore[union-attr]
+        }
+
+    @classmethod
+    def from_dict(cls, payload: Dict[str, Any]) -> "VerticalCompensatedRidgeCalibrator":
+        obj = cls(
+            alpha_x=float(payload.get("alpha_x", 0.25)),
+            alpha_y=float(payload.get("alpha_y", 0.35)),
+            delta=float(payload.get("delta", 0.08)),
+            n_iters=int(payload.get("n_iters", 5)),
+        )
+        obj._wx = np.asarray(payload["wx"], dtype=np.float64)
+        obj._wy = np.asarray(payload["wy"], dtype=np.float64)
+        obj._feat_mean = np.asarray(payload["feat_mean"], dtype=np.float64)
+        obj._feat_std = np.asarray(payload["feat_std"], dtype=np.float64)
+        obj.input_dim = int(payload.get("input_dim", 7))
+        obj.schema_version = str(payload.get("schema_version", "unknown"))
+        obj.gaze_backend = str(payload.get("gaze_backend", "gazenet_v4_onnx"))
+        return obj
+
+
 class ResidualPersonalizedCalibrator:
     """Linear Ridge base + lightweight regularized nonlinear residual personalization."""
 
@@ -805,10 +955,18 @@ def evaluate_four_quadrant_reliability(
     *,
     min_quadrant_acc: float = MIN_RELIABLE_FOUR_QUADRANT_ACC,
 ) -> Tuple[str, bool, float]:
-    """Require >=90% independent quadrant accuracy; <90% is diagnostic only."""
+    """Require >=90% independent quadrant accuracy across BOTH axes; horizontal-only is NOT approved."""
     preds = calibrator.predict(np.asarray(val_features, dtype=np.float32))
     gt = np.asarray(val_xy, dtype=np.float32)
-    if len(preds) == 0:
+    if len(preds) == 0 or len(gt) == 0:
+        return "DIAGNOSTIC_ONLY", False, 0.0
+    has_2d_gt = bool(
+        np.any(gt[:, 0] < 0.45)
+        and np.any(gt[:, 0] > 0.55)
+        and np.any(gt[:, 1] < 0.45)
+        and np.any(gt[:, 1] > 0.55)
+    )
+    if not has_2d_gt:
         return "DIAGNOSTIC_ONLY", False, 0.0
     hits = [
         snap_to_four_quadrant_tile((float(p[0]), float(p[1])))[0]
@@ -816,9 +974,71 @@ def evaluate_four_quadrant_reliability(
         for p, g in zip(preds, gt)
     ]
     acc = float(np.mean(hits))
-    if acc >= float(min_quadrant_acc):
+    pred_has_vertical = float(np.std(preds[:, 1])) >= 0.03
+    if acc >= float(min_quadrant_acc) and pred_has_vertical:
         return "DISCRETE_4_QUADRANT", True, round(acc, 4)
     return "DIAGNOSTIC_ONLY", False, round(acc, 4)
+
+
+def compute_four_card_diagnostics(
+    calibrator: Any,
+    val_features: np.ndarray,
+    val_xy: np.ndarray,
+    *,
+    neutral_features: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """Compute balanced quadrant, horizontal, vertical accuracy, confusion matrix, and neutral drift."""
+    feats = np.asarray(val_features, dtype=np.float32)
+    gt = np.asarray(val_xy, dtype=np.float32)
+    if len(feats) == 0 or len(gt) == 0:
+        return {
+            "horizontal_accuracy": 0.0,
+            "vertical_accuracy": 0.0,
+            "quadrant_balanced_accuracy": 0.0,
+            "confusion_matrix": {},
+            "per_card_metrics": {},
+            "neutral_false_activation": 0.0,
+        }
+    preds = calibrator.predict(feats)
+    labels = ("TL", "TR", "BL", "BR")
+
+    def _q(xy: Sequence[float]) -> str:
+        return ("T" if float(xy[1]) < 0.5 else "B") + ("L" if float(xy[0]) < 0.5 else "R")
+
+    cm: Dict[str, Dict[str, int]] = {g: {p: 0 for p in labels} for g in labels}
+    for p, g in zip(preds, gt):
+        cm[_q(g)][_q(p)] += 1
+
+    recalls: List[float] = []
+    per_card: Dict[str, Dict[str, float]] = {}
+    for lbl in labels:
+        tp = cm[lbl][lbl]
+        actual = sum(cm[lbl].values())
+        pred_pos = sum(cm[g][lbl] for g in labels)
+        rec = (tp / actual) if actual > 0 else 0.0
+        prec = (tp / pred_pos) if pred_pos > 0 else 0.0
+        if actual > 0:
+            recalls.append(rec)
+        per_card[lbl] = {"precision": round(prec, 4), "recall": round(rec, 4), "support": actual}
+
+    h_acc = float(np.mean((preds[:, 0] >= 0.5) == (gt[:, 0] >= 0.5)))
+    v_acc = float(np.mean((preds[:, 1] >= 0.5) == (gt[:, 1] >= 0.5)))
+    bal_acc = float(np.mean(recalls)) if recalls else 0.0
+
+    neutral_rate = 0.0
+    if neutral_features is not None and len(neutral_features) > 0:
+        np_preds = calibrator.predict(np.asarray(neutral_features, dtype=np.float32))
+        outside_center = (np.abs(np_preds[:, 0] - 0.5) > 0.22) | (np.abs(np_preds[:, 1] - 0.5) > 0.22)
+        neutral_rate = float(np.mean(outside_center))
+
+    return {
+        "horizontal_accuracy": round(h_acc, 4),
+        "vertical_accuracy": round(v_acc, 4),
+        "quadrant_balanced_accuracy": round(bal_acc, 4),
+        "confusion_matrix": cm,
+        "per_card_metrics": per_card,
+        "neutral_false_activation": round(neutral_rate, 4),
+    }
 
 
 HORIZONTAL_FIT_TARGETS: Tuple[Tuple[str, float, float], ...] = (
@@ -1103,6 +1323,8 @@ def load_screen_calibration(
             cal = ResidualPersonalizedCalibrator.from_dict(payload)
         elif ctype == "independent_xy_ridge":
             cal = IndependentXYRidgeCalibrator.from_dict(payload)
+        elif ctype == "vertical_compensated_ridge":
+            cal = VerticalCompensatedRidgeCalibrator.from_dict(payload)
         elif ctype == "learned_calibration_layer":
             cal = LearnedScreenCalibrator.from_dict(payload)
         elif ctype == "quick_offset_recalibrator":

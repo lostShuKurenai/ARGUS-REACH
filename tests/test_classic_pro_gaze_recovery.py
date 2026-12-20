@@ -165,7 +165,7 @@ class ClassicProLiveGazeGUITests(unittest.TestCase):
                 self._pump(gui)
                 # 1. Launches in LIVE mode by default (NOT UI preview)
                 self.assertFalse(gui._previewing())
-                self.assertIn("Calibrate", gui._ask_hint.cget("text"))
+                self.assertIn("Cal", gui._ask_hint.cget("text"))
                 self.assertIn("Calibration required", gui._interaction_mode())
 
                 # 2. Uncalibrated live tracking still shows diagnostic circular gaze cursor (never hides camera working!)

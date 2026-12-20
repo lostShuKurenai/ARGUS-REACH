@@ -513,7 +513,7 @@ def run_eye_diagnostic(
     _sync_ui_gate()
 
     blink_det = TimestampBlinkDetector()
-    active_prof = canonical_filter_profile(args.filter_profile or ("Stable" if getattr(args, "cursor_smoothing", "baseline") == "steady" else "Original"))
+    active_prof = canonical_filter_profile(getattr(args, "filter_profile", None) or ("Stable" if getattr(args, "cursor_smoothing", "baseline") == "steady" else "Original"))
     gaze_boundary = GazeStabilizationBoundary(GazeStabilizationConfig(filter_profile=active_prof))
     smoother = GazeCursorSmoother()
     print(f"[EYE LAB] active_filter={active_prof} boundary_active=True")

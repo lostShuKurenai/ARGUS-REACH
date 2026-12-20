@@ -149,6 +149,8 @@ class UnifiedSettingsState:
     tts_enabled: bool = True
     tts_volume: float = 1.0
     active_layout: str = "reach3"
+    requested_layout: str = "reach3"
+    guided_four_card_enabled: bool = False
     sticky_focus_enabled: bool = True
     discrete_gaze_mode: bool = True
     minimal_cursor: bool = False
@@ -246,6 +248,12 @@ class ArgusUnifiedApp:
                 self.set_filter_profile(raw["filter_profile"])
             except Exception:
                 pass
+        if isinstance(raw.get("requested_layout"), str):
+            req = raw["requested_layout"]
+            if req in ("reach3", "focus4", "guided4", "reach_horizontal", "horizontal2", "continuous"):
+                self.settings.requested_layout = "reach_horizontal" if req == "horizontal2" else req
+        if "guided_four_card_enabled" in raw:
+            self.settings.guided_four_card_enabled = bool(raw["guided_four_card_enabled"])
         for key in ("tts_enabled", "auto_scan_enabled", "camera_preview_enabled", "simple_mode", "minimal_cursor"):
             if key in raw:
                 setattr(self.settings, key, bool(raw[key]))
@@ -262,6 +270,8 @@ class ArgusUnifiedApp:
                 "text_scale_pct": int(self.settings.text_scale_pct),
                 "dwell_seconds": float(self.settings.dwell_seconds),
                 "filter_profile": self.settings.filter_profile,
+                "requested_layout": self.settings.requested_layout,
+                "guided_four_card_enabled": bool(self.settings.guided_four_card_enabled),
                 "tts_enabled": bool(self.settings.tts_enabled),
                 "auto_scan_enabled": bool(self.settings.auto_scan_enabled),
                 "camera_preview_enabled": bool(self.settings.camera_preview_enabled),
@@ -271,6 +281,23 @@ class ArgusUnifiedApp:
             p.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         except Exception:
             logger.exception("Failed to save UI settings")
+
+    def reset_settings_to_defaults(self) -> None:
+        """Reset UI/interaction preferences to safe defaults without removing calibration profiles or models."""
+        self.settings.theme = "light"
+        self.settings.language = "en_hi"
+        self.settings.text_scale_pct = 100
+        self.set_dwell_and_timeout(dwell_seconds=1.5, confirmation_timeout_s=8.0)
+        self.set_filter_profile("Original")
+        self.settings.tts_enabled = True
+        self.settings.auto_scan_enabled = False
+        self.settings.camera_preview_enabled = False
+        self.settings.simple_mode = False
+        self.settings.minimal_cursor = False
+        self.settings.guided_four_card_enabled = False
+        self.settings.requested_layout = "reach3"
+        self.sync_effective_layout()
+        self.save_settings()
 
     def switch_section(self, section: str) -> str:
         """Switch between ASK, DRIVE, CARE, and SETTINGS."""
@@ -291,6 +318,47 @@ class ArgusUnifiedApp:
         self.settings.gaze_qualified = bool(qualified)
         self.settings.qualified_layouts = tuple(layouts)
         self.patient_ui.allow_gaze_selection = bool(qualified)
+        self.sync_effective_layout()
+
+    def effective_ask_layout(self) -> Tuple[str, str, str]:
+        """Compute (effective_layout, interaction_kind, reason) without bypassing calibration gates."""
+        req = self.settings.requested_layout
+        qlay = self.settings.qualified_layouts
+        if not self.settings.gaze_qualified or not qlay:
+            return "", "CALIBRATION_REQUIRED", "Calibration required before gaze selection"
+        has_4 = any(x in qlay for x in ("reach3", "focus4", "continuous"))
+        has_h = any(x in qlay for x in ("reach_horizontal", "horizontal2"))
+        if req in ("reach3", "focus4", "continuous"):
+            if req in qlay or (req == "reach3" and has_4):
+                eff = req if req in qlay else ("reach3" if "reach3" in qlay else "focus4")
+                return eff, "LIVE_FOUR_CARD", ""
+            if self.settings.guided_four_card_enabled and has_h:
+                return "guided4", "GUIDED_FOUR_CARD", "4-quadrant calibration pending; using Guided 2-step 4-card"
+            if has_h:
+                return "reach_horizontal", "LIVE_HORIZONTAL", "Four-quadrant calibration has not passed"
+        if req == "guided4":
+            if has_h or has_4:
+                return "guided4", "GUIDED_FOUR_CARD", "Two-step horizontal selection over 2x2 board"
+        if req in ("reach_horizontal", "horizontal2") and has_h:
+            return "reach_horizontal", "LIVE_HORIZONTAL", ""
+        if has_4:
+            return ("reach3" if "reach3" in qlay else "focus4"), "LIVE_FOUR_CARD", "Using highest qualified 4-card layout"
+        if has_h:
+            return "reach_horizontal", "LIVE_HORIZONTAL", "Four-quadrant calibration has not passed"
+        return "", "CALIBRATION_REQUIRED", "No qualified layout available"
+
+    def sync_effective_layout(self) -> Tuple[str, str, str]:
+        """Align PatientCommunicationController & settings.active_layout with effective qualified mode."""
+        eff, kind, reason = self.effective_ask_layout()
+        if eff in ("reach3", "focus4", "reach_horizontal", "continuous"):
+            self.patient_ui.set_layout_mode(eff)
+            self.settings.active_layout = self.patient_ui.layout_mode
+        elif eff == "guided4":
+            self.patient_ui.set_layout_mode("reach3")
+            self.settings.active_layout = "guided4"
+        else:
+            self.settings.active_layout = "reach_horizontal" if self.settings.gaze_qualified else "reach3"
+        return eff, kind, reason
 
     def set_filter_profile(self, profile: str) -> str:
         """Switch gaze filter profile (Original, Balanced, Stable, Responsive)."""
@@ -360,12 +428,23 @@ class ArgusUnifiedApp:
         return item
 
     def select_ask_layout(self, layout: str) -> bool:
-        """Switch ASK layout only if supported by validated calibration (or non-gaze review)."""
-        if self.settings.qualified_layouts and layout not in self.settings.qualified_layouts:
+        """Record requested ASK layout and apply only if supported by validated calibration."""
+        req = "reach_horizontal" if layout == "horizontal2" else str(layout)
+        if req not in ("reach3", "focus4", "guided4", "reach_horizontal", "continuous"):
             return False
-        self.patient_ui.set_layout_mode(layout)
-        self.settings.active_layout = self.patient_ui.layout_mode
-        return True
+        self.settings.requested_layout = req
+        if req == "guided4":
+            self.settings.guided_four_card_enabled = True
+        eff, _kind, _reason = self.sync_effective_layout()
+        if req == "guided4":
+            return eff == "guided4"
+        if not self.settings.gaze_qualified:
+            return False
+        if layout == "horizontal2" and "horizontal2" in self.settings.qualified_layouts:
+            return eff in ("reach_horizontal", "horizontal2")
+        if self.settings.qualified_layouts and req not in self.settings.qualified_layouts:
+            return False
+        return eff == req
 
     def dispatch_ask_card(self, label: str, *, source: str = "ui_click") -> bool:
         """Dispatch an ASK card (or Repeat/Cancel) with duplicate prevention & optional TTS."""
