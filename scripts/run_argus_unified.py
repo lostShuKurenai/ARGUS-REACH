@@ -168,7 +168,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         app.shutdown()
         return 0
 
-    cam_idx = int(args.camera_device) if (args.camera_device and str(args.camera_device).isdigit()) else (None if args.camera_device else 0)
+    cam_idx = int(args.camera_device) if (args.camera_device and str(args.camera_device).isdigit()) else None
     cam_dev = str(args.camera_device) if (args.camera_device and not str(args.camera_device).isdigit()) else None
     cam = None if args.no_camera else OpenCVCamera(camera_index=cam_idx, camera_device=cam_dev, width=640, height=480, target_fps=30, fourcc="MJPG", buffer_size=1)
     face_lm: Optional[MediaPipeFaceLandmarker] = None
@@ -208,6 +208,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 cf = cam.read()
                 app.latency_profiler.record("camera_capture_ms", (time.perf_counter() - t_cap0) * 1000.0)
                 if cf is None or not cf.is_valid or cf.data is None:
+                    app.invalidate_drive_on_camera_failure("camera_read_failed")
                     desktop.set_camera_status("CAMERA OFFLINE / READ FAILED")
                     return None
                 frame_bgr = cf.data

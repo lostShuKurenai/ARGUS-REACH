@@ -193,6 +193,21 @@ class LiveGazeController:
         self._apply_loaded_profile(prof)
         return True
 
+    def handle_camera_switch(self, new_camera_signature: str) -> bool:
+        """Disarm drive, isolate calibration per camera, and restore compatible profile if present."""
+        self.app.set_drive_armed(False)
+        if hasattr(self.app, "hardware_bridge"):
+            self.app.hardware_bridge.disarm()
+        self.camera_signature = str(new_camera_signature)
+        self.app.gaze_boundary.reset()
+        self.app.sticky_focus.reset()
+        self.reset_dwell()
+        self.calibrator = None
+        self.loaded_profile = None
+        self.app.set_gaze_qualification(qualified=False, layouts=())
+        self.cal_state.last_summary = "Uncalibrated (camera switched)"
+        return self.load_compatible_calibration()
+
     def _apply_loaded_profile(self, prof: Dict[str, Any]) -> None:
         self.loaded_profile = prof
         self.calibrator = prof.get("calibrator")

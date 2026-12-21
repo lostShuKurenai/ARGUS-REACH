@@ -1669,9 +1669,56 @@ class ArgusDesktopApp:
         self._button(
             ctrl_card, "Reset to disarmed [R]", self._reset_drive,
             width=280, background="card",
-        ).pack(fill="x")
+        ).pack(fill="x", pady=(0, 6))
+        hw_t = self.app.hardware_bridge.telemetry
+        hw_row = tk.Frame(ctrl_card, bg=self._palette()["card"])
+        hw_row.pack(fill="x", pady=(0, 4))
+        for col_idx in range(3):
+            hw_row.grid_columnconfigure(col_idx, weight=1)
+        self._button(
+            hw_row, "Physical" if hw_t.mode == "PHYSICAL" else "Simulation",
+            self._toggle_hw_mode, width=88, height=28, background="card",
+            selected=(hw_t.mode == "PHYSICAL"),
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self._button(
+            hw_row, "Disconnect" if hw_t.connected else "Connect",
+            self._toggle_hw_connect, width=88, height=28, background="card",
+            selected=hw_t.connected,
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 3))
+        self._button(
+            hw_row, f"PWM {self.app.hardware_bridge.config.speed_limit_pwm}",
+            self._cycle_hw_speed, width=88, height=28, background="card",
+        ).grid(row=0, column=2, sticky="ew")
+        self._drive_hw_lbl = self._label(ctrl_card, "", (self.ui_font_family, 9), tone="muted")
+        self._drive_hw_lbl.pack(anchor="w")
         self._last_sim_state = None
         self._update_drive_view()
+
+    def _toggle_hw_mode(self) -> None:
+        cur = self.app.hardware_bridge.mode
+        self._drive_armed = False
+        self.app.set_drive_armed(False)
+        self.app.hardware_bridge.set_mode("PHYSICAL" if cur == "SIMULATION" else "SIMULATION")
+        self.render_current_section()
+
+    def _toggle_hw_connect(self) -> None:
+        if self.app.hardware_bridge.telemetry.connected:
+            self._drive_armed = False
+            self.app.set_drive_armed(False)
+            self.app.hardware_bridge.disconnect()
+        else:
+            if self.app.hardware_bridge.mode == "PHYSICAL":
+                self.app.hardware_bridge.connect_async()
+            else:
+                self.app.hardware_bridge.connect()
+        self.render_current_section()
+
+    def _cycle_hw_speed(self) -> None:
+        steps = (100, 140, 180, 220)
+        cur = self.app.hardware_bridge.config.speed_limit_pwm
+        nxt = steps[(steps.index(cur) + 1) % len(steps)] if cur in steps else 140
+        self.app.hardware_bridge.set_speed_limit(nxt)
+        self.render_current_section()
 
     def _toggle_drive_arm(self) -> None:
         if not self.app.estop_latched:
@@ -1756,6 +1803,17 @@ class ArgusDesktopApp:
         pal = self._palette()
         intent = pred.command_intent if (pred and pred.hand_detected) else "NONE"
         cmd_str = self._virtual_movement()
+        hw_t = self.app.hardware_bridge.telemetry
+        if hasattr(self, "_drive_hw_lbl") and self._drive_hw_lbl.winfo_exists():
+            dist_txt = f"{hw_t.obstacle_distance_cm:.0f}cm" if hw_t.obstacle_distance_cm is not None else "--"
+            sim_tag = "SIMULATED" if hw_t.is_simulated else "PHYSICAL"
+            hw_line = (
+                f"[{sim_tag}] {hw_t.connection_state} · Ack:{hw_t.acknowledged_command} · "
+                f"Dist:{dist_txt} ({hw_t.obstacle_status}) · RTT:{hw_t.latency_ms:.1f}ms · "
+                f"HB:{hw_t.heartbeat_age_ms:.0f}ms · {hw_t.firmware_version}"
+            )
+            if self._drive_hw_lbl.cget("text") != hw_line:
+                self._drive_hw_lbl.configure(text=hw_line)
         hdr_sig = (
             self.app.estop_latched, self._drive_armed, cmd_str, intent,
             sim.collision_prevented, sim.collision_reason,
@@ -1872,6 +1930,14 @@ class ArgusDesktopApp:
                          width=102, background="card").pack(side="left", padx=(8, 0))
         self._care_message = self._label(row, "", self.font_small, tone="muted")
         self._care_message.pack(side="left", padx=8)
+        cv_st = self.app.carevision.status
+        self._carevision_lbl = self._label(
+            connection,
+            f"CareVision IP Camera: {cv_st.active_indicator}" + (f" ({cv_st.masked_url})" if cv_st.masked_url else " (optional, disabled by default)"),
+            self.font_small,
+            tone="muted",
+        )
+        self._carevision_lbl.pack(anchor="w", pady=(6, 0))
 
         activity = self._panel(self.body)
         activity.pack(fill="both", expand=True, pady=(10, 0))
@@ -2047,9 +2113,19 @@ class ArgusDesktopApp:
         self._label(p31, "Open in browser on this machine", (self.ui_font_family, 10), tone="muted").pack(anchor="w", pady=(0, 2))
         self._button(p31, "Open in Brave", self._open_care, width=156, height=32, selected=True, background="card").pack(anchor="w")
 
-        p32 = card(3, 2, "Safety", "Emergency stop & defaults")
-        self._label(p32, "Drive control · Physical motors: STOP", (self.ui_font_family, 10), tone="muted").pack(anchor="w", pady=(0, 3))
+        p32 = card(3, 2, "Safety", "Hardware & Emergency stop")
+        hw_cfg = self.app.hardware_bridge.config
+        hw_t = self.app.hardware_bridge.telemetry
+        self._settings_hw_lbl = self._label(
+            p32,
+            f"Mode: {hw_t.mode} · ESP {hw_cfg.host}:{hw_cfg.port} · {hw_t.connection_state}",
+            (self.ui_font_family, 10),
+            tone="muted",
+        )
+        self._settings_hw_lbl.pack(anchor="w", pady=(0, 3))
         opt_row(p32, (
+            ("Sim/Phys", self._toggle_hw_mode, hw_t.mode == "PHYSICAL"),
+            ("Connect" if not hw_t.connected else "Disconn", self._toggle_hw_connect, hw_t.connected),
             ("E-STOP", self._stop_drive, False),
             ("Reset [R]", self._reset_drive, False),
             ("Defaults", self._reset_settings_defaults, False),

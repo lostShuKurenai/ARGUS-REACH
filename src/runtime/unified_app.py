@@ -12,9 +12,11 @@ import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
 import webbrowser
 
+from src.camera.carevision import CareVisionClient
 from src.control import SafetyConfig, SafetyController, WheelchairCommand
 from src.hand.hand_v2_numpy import HandGestureEngine, HandGesturePrediction
 from src.hardware import DryRunMotorDriver
+from src.hardware.robotics_transport import RoboticsHardwareBridge
 from src.iot.dashboard import CaregiverDashboardServer
 from src.iot.lan_security import discover_local_lan_ip
 from src.iot.patient_ui import PatientCommunicationController, speak_local_tts
@@ -201,6 +203,8 @@ class ArgusUnifiedApp:
         self.patient_ui.allow_gaze_selection = False
         self.safety_controller = SafetyController(SafetyConfig())
         self.motor_driver = DryRunMotorDriver()  # Physical motors strictly disabled
+        self.hardware_bridge = RoboticsHardwareBridge()
+        self.carevision = CareVisionClient()
         self.hand_engine = hand_engine
         self.simulator = DifferentialDriveSimulator()
         self.drive_armed: bool = False
@@ -331,6 +335,7 @@ class ArgusUnifiedApp:
             self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
             self._last_sim_step_s = None
+            self.hardware_bridge.disarm()
             self.motor_driver.send_command(self.safety_controller._make_stop_packet(reason="section_switch_stop", now_s=time.monotonic()))
         return self.active_section
 
@@ -524,16 +529,46 @@ class ArgusUnifiedApp:
         return True
 
     def set_drive_armed(self, armed: bool) -> bool:
-        """Arm or disarm virtual wheelchair simulation (blocked if E-STOP is latched)."""
-        if self.estop_latched:
+        """Arm or disarm virtual wheelchair simulation / hardware bridge (blocked if E-STOP is latched)."""
+        if self.estop_latched or self.hardware_bridge.telemetry.estop_latched:
             self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
             return False
-        self.drive_armed = bool(armed)
-        if not self.drive_armed:
+        want_armed = bool(armed)
+        if not want_armed:
+            self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
+            self.hardware_bridge.disarm()
+            self._last_sim_step_s = time.monotonic()
+            return False
+        if self.hardware_bridge.mode == "PHYSICAL":
+            if not self.hardware_bridge.arm():
+                self.drive_armed = False
+                self.drive_command = WheelchairCommand.STOP
+                return False
+        elif self.hardware_bridge.telemetry.connected:
+            self.hardware_bridge.arm()
+        self.drive_armed = True
         self._last_sim_step_s = time.monotonic()
         return self.drive_armed
+
+    def invalidate_drive_on_camera_failure(self, reason: str = "camera_offline") -> WheelchairCommand:
+        """Immediately invalidate movement commands and stop motors on camera failure."""
+        self.drive_armed = False
+        self.drive_command = WheelchairCommand.STOP
+        self.motor_driver.send_command(
+            self.safety_controller._make_stop_packet(reason=reason, now_s=time.monotonic())
+        )
+        if self.hardware_bridge.telemetry.connected:
+            self.hardware_bridge.disarm()
+            self.hardware_bridge.send_drive_command(
+                WheelchairCommand.STOP,
+                tracking_valid=False,
+                hand_detected=False,
+                camera_active=False,
+            )
+        self.step_simulator(camera_active=False)
+        return self.drive_command
 
     def step_simulator(self, *, camera_active: bool = True, now_s: Optional[float] = None) -> SimulatorState:
         """Advance DifferentialDriveSimulator safely with real dt clamping and fault/E-STOP checks."""
@@ -559,6 +594,7 @@ class ArgusUnifiedApp:
             self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
             self.motor_driver.send_command(self.safety_controller.trigger_emergency_stop("hand_closed_fist"))
+            self.hardware_bridge.emergency_stop()
             self.step_simulator(camera_active=True)
             return self.drive_command
 
@@ -566,15 +602,31 @@ class ArgusUnifiedApp:
             self.drive_armed = False
             self.drive_command = WheelchairCommand.STOP
             self.motor_driver.send_command(self.safety_controller.trigger_emergency_stop("estop_latched"))
+            if self.hardware_bridge.telemetry.connected:
+                self.hardware_bridge.send_drive_command(
+                    WheelchairCommand.STOP, tracking_valid=False, hand_detected=False, camera_active=True
+                )
             self.step_simulator(camera_active=True)
             return self.drive_command
 
         if not hand_pred.valid or not hand_pred.hand_detected:
             self.drive_command = WheelchairCommand.STOP
+            if self.hardware_bridge.telemetry.connected:
+                self.hardware_bridge.send_drive_command(
+                    WheelchairCommand.STOP, tracking_valid=False, hand_detected=False, camera_active=True
+                )
             self.step_simulator(camera_active=True)
             return self.drive_command
 
         self.drive_command = _HAND_INTENT_TO_CMD.get(hand_pred.command_intent, WheelchairCommand.STOP)
+        if self.hardware_bridge.telemetry.connected:
+            self.hardware_bridge.poll_heartbeat()
+            self.hardware_bridge.send_drive_command(
+                self.drive_command,
+                tracking_valid=bool(hand_pred.valid),
+                hand_detected=bool(hand_pred.hand_detected),
+                camera_active=True,
+            )
         self.step_simulator(camera_active=True)
         return self.drive_command
 
@@ -584,6 +636,7 @@ class ArgusUnifiedApp:
         self.drive_armed = False
         self.drive_command = WheelchairCommand.STOP
         self.motor_driver.send_command(self.safety_controller.trigger_emergency_stop(reason))
+        self.hardware_bridge.emergency_stop()
         self.step_simulator(camera_active=False)
         return self.drive_command
 
@@ -592,6 +645,7 @@ class ArgusUnifiedApp:
         self.estop_latched = False
         self.drive_armed = False
         self.drive_command = WheelchairCommand.STOP
+        self.hardware_bridge.reset_emergency_stop()
         self.safety_controller.reset_emergency_stop()
         if self.hand_engine is not None:
             self.hand_engine.reset()
@@ -702,6 +756,7 @@ class ArgusUnifiedApp:
                     "emergency_stop": bool(self.estop_latched),
                     "actual_motor_command": "STOP",
                     "active_hand_model": "hand_mlp_v2_selected.npz",
+                    **self.hardware_bridge.telemetry.to_care_fields(),
                 }
             )
         except Exception:
@@ -723,7 +778,9 @@ class ArgusUnifiedApp:
         return self.telemetry
 
     def shutdown(self) -> None:
-        """Gracefully stop Care server, Hand engine, and motor dry-run driver."""
+        """Gracefully stop Care server, CareVision, hardware bridge, Hand engine, and motor driver."""
+        self.carevision.close()
+        self.hardware_bridge.disconnect()
         if self.care_server is not None:
             self.care_server.stop()
             self.care_view.connected = False

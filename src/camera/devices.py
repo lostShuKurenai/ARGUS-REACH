@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import struct
 import sys
-from typing import Any, Optional
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from src.camera.base import CameraFrame
 
@@ -19,6 +19,12 @@ _VIDEO_CAPTURE = 0x00000001 | 0x00001000
 _META_CAPTURE = 0x00800000
 _DEVICE_CAPS = 0x80000000
 _STABLE_FOLDERS = ("by-id", "by-path")
+DEFAULT_PREFERRED_CAMERA_HINTS: Tuple[str, ...] = (
+    "Logitech Webcam C930e",
+    "C930e",
+    "046d:0843",
+    "Logitech",
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +35,8 @@ class CameraDevice:
     stable_path: Optional[str]
     bus: str
     status: str
+    usb_vendor_id: str = ""
+    usb_product_id: str = ""
 
     @property
     def source(self) -> str:
@@ -38,9 +46,33 @@ class CameraDevice:
     def identity(self) -> str:
         return self.stable_path or f"{self.bus}|{self.name}|{self.node}"
 
+    @property
+    def usb_id(self) -> str:
+        if self.usb_vendor_id and self.usb_product_id:
+            return f"{self.usb_vendor_id}:{self.usb_product_id}"
+        return ""
+
 
 def _decode(value: bytes) -> str:
     return value.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+
+
+def _read_sysfs_usb_ids(video_name: str) -> Tuple[str, str]:
+    """Read USB vendor/product IDs from sysfs when available on Linux."""
+    if not video_name.startswith("video"):
+        return "", ""
+    sys_dev = Path("/sys/class/video4linux") / video_name / "device"
+    try:
+        for parent in (sys_dev, sys_dev.parent, sys_dev.resolve().parent):
+            vid_path = parent / "idVendor"
+            pid_path = parent / "idProduct"
+            if vid_path.is_file() and pid_path.is_file():
+                vid = vid_path.read_text(encoding="utf-8").strip().lower()
+                pid = pid_path.read_text(encoding="utf-8").strip().lower()
+                return vid, pid
+    except OSError:
+        pass
+    return "", ""
 
 
 def inspect_camera(source: str, *, stable_path: Optional[str] = None) -> CameraDevice:
@@ -52,6 +84,7 @@ def inspect_camera(source: str, *, stable_path: Optional[str] = None) -> CameraD
     match = _NODE.fullmatch(resolved.name)
     index = int(match.group(1)) if match is not None else -1
     name, bus = resolved.name, ""
+    usb_vid, usb_pid = _read_sysfs_usb_ids(resolved.name)
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as device:
             buffer = bytearray(_CAPABILITY.size)
@@ -68,7 +101,7 @@ def inspect_camera(source: str, *, stable_path: Optional[str] = None) -> CameraD
             errno.EACCES: "PERMISSION_DENIED", errno.EPERM: "PERMISSION_DENIED",
             errno.EBUSY: "BUSY", errno.ENOTTY: "NOT_CAPTURE",
         }.get(error.errno, f"V4L2_ERROR_{error.errno}")
-    return CameraDevice(index, str(resolved), name, stable_path, bus, status)
+    return CameraDevice(index, str(resolved), name, stable_path, bus, status, usb_vid, usb_pid)
 
 
 def enumerate_cameras(dev_root: Path = Path("/dev")) -> list[CameraDevice]:
@@ -97,13 +130,28 @@ def camera_status_message(device: CameraDevice, selection: str) -> str:
     return f"{selection}: {device.status}. {guidance.get(device.status, 'Inspect the V4L2 device and driver.')}"
 
 
+def _device_matches_hint(device: CameraDevice, hint: str) -> bool:
+    needle = hint.strip().lower()
+    if not needle:
+        return False
+    hay = f"{device.name} {device.stable_path or ''} {device.bus} {device.usb_id}".lower()
+    return needle in hay
+
+
 def choose_camera(
     index: Optional[int],
     device_path: Optional[str],
     *,
     preferred_name_hint: Optional[str] = None,
+    prefer_external: bool = True,
+    preferred_hints: Sequence[str] = DEFAULT_PREFERRED_CAMERA_HINTS,
 ) -> CameraDevice:
-    """Resolve one camera. An explicit failing selection never falls back to another."""
+    """Resolve one camera. An explicit failing selection never falls back to another.
+
+    When neither index, device_path, nor preferred_name_hint is specified, automatically
+    prefers Logitech Webcam C930e (via /dev/v4l/by-id/ when available) and falls back
+    to the first accessible V4L2 CAPTURE device (e.g., internal webcam).
+    """
     if device_path is not None:
         path = Path(device_path)
         if not (path.is_absolute() and (not path.exists() or path.resolve().parent == Path("/dev")) and (
@@ -113,18 +161,21 @@ def choose_camera(
     devices = enumerate_cameras()
     if index is None and device_path is None:
         if preferred_name_hint:
-            needle = preferred_name_hint.strip().lower()
             for device in devices:
-                hay = f"{device.name} {device.stable_path or ''}".lower()
-                if device.status == "CAPTURE" and needle in hay:
+                if device.status == "CAPTURE" and _device_matches_hint(device, preferred_name_hint):
                     return device
             raise OSError(
                 f"Explicitly preferred external camera matching {preferred_name_hint!r} is unavailable; "
                 "refusing silent fallback to another camera."
             )
-        for device in devices:
-            if device.status == "CAPTURE":
-                return device
+        capture_devices = [device for device in devices if device.status == "CAPTURE"]
+        if prefer_external and capture_devices:
+            for hint in preferred_hints:
+                for device in capture_devices:
+                    if _device_matches_hint(device, hint):
+                        return device
+        if capture_devices:
+            return capture_devices[0]
         detail = ", ".join(f"{device.node}={device.status}" for device in devices)
         raise OSError("No accessible V4L2 capture camera" + (f" ({detail})" if detail else " (/dev/video* absent)"))
     selected = device_path if device_path is not None else f"/dev/video{index}"
@@ -167,6 +218,36 @@ def camera_label(camera: Any) -> str:
     meas_fps = float(getattr(camera, "measured_fps", 0.0) or 0.0)
     status = "CAPTURING" if camera.connected else "OFFLINE"
     return f"{status} | {device.name} {width}x{height} cfg {cfg_fps:.1f} / meas {meas_fps:.1f} FPS | {device.source}"
+
+
+def camera_diagnostics(camera: Any, *, inference_fps: float = 0.0) -> Dict[str, Any]:
+    """Return structured diagnostics for active camera name, resolution, capture FPS, and inference FPS."""
+    if camera is None:
+        return {
+            "active_name": "Disabled",
+            "source": "none",
+            "resolution": "0x0",
+            "fourcc": "NONE",
+            "capture_fps": 0.0,
+            "configured_fps": 0.0,
+            "inference_fps": round(float(inference_fps), 1),
+            "connected": False,
+        }
+    device = getattr(camera, "device", None)
+    width = int(getattr(camera, "actual_width", 0) or getattr(camera, "requested_width", 0) or 0)
+    height = int(getattr(camera, "actual_height", 0) or getattr(camera, "requested_height", 0) or 0)
+    cfg_fps = float(getattr(camera, "reported_fps", 0.0) or getattr(camera, "requested_fps", 0.0) or 0.0)
+    meas_fps = float(getattr(camera, "measured_fps", 0.0) or 0.0)
+    return {
+        "active_name": device.name if device is not None else "Injected camera source",
+        "source": device.source if device is not None else "injected",
+        "resolution": f"{width}x{height}",
+        "fourcc": str(getattr(camera, "reported_fourcc", "UNKNOWN")),
+        "capture_fps": round(meas_fps, 1),
+        "configured_fps": round(cfg_fps, 1),
+        "inference_fps": round(float(inference_fps), 1),
+        "connected": bool(getattr(camera, "connected", False)),
+    }
 
 
 def capture_is_recent(capture_s: Optional[float], now_s: float) -> bool:

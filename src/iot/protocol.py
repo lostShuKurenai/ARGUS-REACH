@@ -182,6 +182,20 @@ class TelemetryMessage:
     hand_tracking_available: bool = False
     safety_rejection_reason: str = ""
     active_hand_model: str = "NONE"
+    robot_connected: bool = False
+    hardware_mode: str = "SIMULATION"
+    hardware_is_simulated: bool = True
+    hardware_connection_state: str = "DISCONNECTED"
+    hardware_armed: bool = False
+    accepted_movement: str = "STOP"
+    acknowledged_motor_command: str = "STOP"
+    obstacle_distance_cm: Optional[float] = None
+    obstacle_status: str = "CLEAR"
+    sensor_health: str = "OK"
+    communication_health: str = "DISCONNECTED"
+    hardware_latency_ms: float = 0.0
+    hardware_heartbeat_age_ms: float = 0.0
+    firmware_version: str = "unconnected"
 
     def __post_init__(self) -> None:
         if self.actual_motor_command != "STOP":
@@ -668,6 +682,30 @@ class LocalIoTStateStore:
             ),
             safety_rejection_reason=str(payload.get("safety_rejection_reason", "")),
             active_hand_model=str(payload.get("active_hand_model", self._latest_telemetry.active_hand_model)),
+            robot_connected=bool(payload.get("robot_connected", self._latest_telemetry.robot_connected)),
+            hardware_mode=str(payload.get("hardware_mode", self._latest_telemetry.hardware_mode)),
+            hardware_is_simulated=bool(payload.get("hardware_is_simulated", self._latest_telemetry.hardware_is_simulated)),
+            hardware_connection_state=str(
+                payload.get("hardware_connection_state", self._latest_telemetry.hardware_connection_state)
+            ),
+            hardware_armed=bool(payload.get("hardware_armed", self._latest_telemetry.hardware_armed)),
+            accepted_movement=str(payload.get("accepted_movement", self._latest_telemetry.accepted_movement)),
+            acknowledged_motor_command=str(
+                payload.get("acknowledged_motor_command", self._latest_telemetry.acknowledged_motor_command)
+            ),
+            obstacle_distance_cm=(
+                float(payload["obstacle_distance_cm"])
+                if payload.get("obstacle_distance_cm") is not None
+                else None
+            ),
+            obstacle_status=str(payload.get("obstacle_status", self._latest_telemetry.obstacle_status)),
+            sensor_health=str(payload.get("sensor_health", self._latest_telemetry.sensor_health)),
+            communication_health=str(payload.get("communication_health", self._latest_telemetry.communication_health)),
+            hardware_latency_ms=float(payload.get("hardware_latency_ms", self._latest_telemetry.hardware_latency_ms)),
+            hardware_heartbeat_age_ms=float(
+                payload.get("hardware_heartbeat_age_ms", self._latest_telemetry.hardware_heartbeat_age_ms)
+            ),
+            firmware_version=str(payload.get("firmware_version", self._latest_telemetry.firmware_version)),
         )
         with self._lock:
             self._last_heartbeat_s = ts

@@ -466,8 +466,10 @@ class FinalStabilizationP6Tests(unittest.TestCase):
                 gui.close()
 
     def test_11_clean_camera_release_on_shutdown(self) -> None:
+        from src.camera.devices import CameraDevice
+        stub_dev = CameraDevice(0, "/dev/video0", "Stub Cam", None, "usb0", "CAPTURE")
         cap = _DummyCapture()
-        with patch("cv2.VideoCapture", return_value=cap):
+        with patch("src.camera.opencv_camera.choose_camera", return_value=stub_dev), patch("cv2.VideoCapture", return_value=cap):
             cam = OpenCVCamera(camera_index=0, width=640, height=480, target_fps=30)
             self.assertTrue(cam.open())
             cam.release()
