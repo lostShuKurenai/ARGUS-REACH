@@ -140,7 +140,7 @@ class OpenCVCamera(CameraSource):
         self._timestamps.clear()
         try:
             if self._capture_factory is None and sys.platform.startswith("linux"):
-                if reopen and self.device is not None:
+                if reopen and self.device is not None and (self.camera_index is not None or self.camera_device is not None):
                     pinned = choose_camera(None, self.device.source)
                     if pinned.identity != self.device.identity:
                         raise OSError("Selected camera identity changed; restart with an explicit selection")
@@ -178,7 +178,8 @@ class OpenCVCamera(CameraSource):
         self._connected = False
         self._last_error = message
         self._capture_failures += 1
-        if self._capture_failures >= 3 and self.device is not None:
+        enodev = ("no such device" in message.lower()) or ("errno=19" in message.lower())
+        if (enodev or self._capture_failures >= 3) and self.device is not None:
             self._close_capture()
             self._retry_at = time.monotonic() + self._reconnect_interval_s
 

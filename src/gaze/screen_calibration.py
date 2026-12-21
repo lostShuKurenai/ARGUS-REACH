@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -1257,7 +1258,10 @@ def save_screen_calibration(
     if discrete_four_target is not None:
         payload["discrete_four_target"] = dict(discrete_four_target)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    raw_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    tmp_out = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    tmp_out.write_bytes(raw_bytes)
+    os.replace(tmp_out, out)
 
 
 def is_calibration_compatible_with_window(

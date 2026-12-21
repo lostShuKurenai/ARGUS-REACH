@@ -185,6 +185,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if args.ui == "desktop" and not args.headless:
             cam_sig = capture_signature(cam, 640, 480, "MJPG") if cam is not None else "no_camera"
+            active_cam_sig = cam_sig
             gaze_ctrl = LiveGazeController(app, camera_signature=cam_sig, screen_geometry="1280x840")
             if not args.demo_hand and cam_opened:
                 gaze_ctrl.initialize()
@@ -201,7 +202,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             last_telemetry_s = 0.0
 
             def _desktop_step() -> Optional[np.ndarray]:
-                nonlocal hand_eng, last_telemetry_s
+                nonlocal hand_eng, last_telemetry_s, active_cam_sig
                 if cam is None or not cam_opened or desktop is None:
                     return None
                 t_cap0 = time.perf_counter()
@@ -211,6 +212,18 @@ def main(argv: Optional[list[str]] = None) -> int:
                     app.invalidate_drive_on_camera_failure("camera_read_failed")
                     desktop.set_camera_status("CAMERA OFFLINE / READ FAILED")
                     return None
+                cur_sig = capture_signature(cam, 640, 480, "MJPG")
+                if cur_sig != active_cam_sig:
+                    active_cam_sig = cur_sig
+                    app.invalidate_drive_on_camera_failure("camera_switched")
+                    if gaze_ctrl is not None:
+                        gaze_ctrl.handle_camera_switch(cur_sig)
+                        eff_lay, eff_kind, eff_reason = app.effective_ask_layout()
+                        print(
+                            f"[ARGUS CAMERA SWITCH] Sig={cur_sig} | Profile={gaze_ctrl.cal_state.last_summary} | "
+                            f"Requested={app.settings.requested_layout} | Effective={eff_lay or 'NONE'} ({eff_kind})"
+                            + (f" | Reason={eff_reason}" if eff_reason else "")
+                        )
                 frame_bgr = cf.data
                 status = "CAMERA ACTIVE"
                 app.latency_profiler.record("frame_age_ms", max(0.0, (time.monotonic() - cf.timestamp_s) * 1000.0))
