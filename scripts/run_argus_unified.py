@@ -102,6 +102,11 @@ def _draw_unified_frame(
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="ARGUS Reach Unified Application")
     parser.add_argument("--camera-device", default=None, help="Camera index or /dev/v4l/by-id path")
+    parser.add_argument(
+        "--prefer-internal-camera",
+        action="store_true",
+        help="Diagnostic A/B option: prefer the internal laptop webcam instead of Logitech C930e when --camera-device is unset",
+    )
     parser.add_argument("--no-camera", action="store_true", help="Run without physical webcam")
     parser.add_argument("--headless", action="store_true", help="Run headless (no OpenCV window)")
     parser.add_argument("--smoke", action="store_true", help="Run one-shot startup/shutdown smoke check")
@@ -170,7 +175,16 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     cam_idx = int(args.camera_device) if (args.camera_device and str(args.camera_device).isdigit()) else None
     cam_dev = str(args.camera_device) if (args.camera_device and not str(args.camera_device).isdigit()) else None
-    cam = None if args.no_camera else OpenCVCamera(camera_index=cam_idx, camera_device=cam_dev, width=640, height=480, target_fps=30, fourcc="MJPG", buffer_size=1)
+    cam = None if args.no_camera else OpenCVCamera(
+        camera_index=cam_idx,
+        camera_device=cam_dev,
+        prefer_external=(not args.prefer_internal_camera),
+        width=640,
+        height=480,
+        target_fps=30,
+        fourcc="MJPG",
+        buffer_size=1,
+    )
     face_lm: Optional[MediaPipeFaceLandmarker] = None
     gaze_eng: Optional[GazeInferenceEngine] = None
     hand_eng: Optional[HandGestureEngine] = None

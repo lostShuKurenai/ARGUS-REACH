@@ -238,9 +238,10 @@ class IndependentXYRidgeCalibrator:
 
     calibrator_type = "independent_xy_ridge"
 
-    def __init__(self, alpha_x: float = 0.1, alpha_y: float = 0.5) -> None:
+    def __init__(self, alpha_x: float = 0.1, alpha_y: float = 0.5, *, allow_poly: Optional[bool] = None) -> None:
         self.alpha_x = float(alpha_x)
         self.alpha_y = float(alpha_y)
+        self.allow_poly = allow_poly
         self.poly_x: bool = True
         self.poly_y: bool = False
         self._wx: Optional[np.ndarray] = None
@@ -285,13 +286,15 @@ class IndependentXYRidgeCalibrator:
         groups: np.ndarray,
         *,
         default_alpha: float,
+        allow_poly: bool = True,
     ) -> Tuple[bool, float]:
         unique_groups = np.unique(groups)
         if len(unique_groups) < 4:
             return False, default_alpha
         best_err = float("inf")
         best_cfg = (False, default_alpha)
-        for use_poly in (False, True):
+        poly_choices = (False, True) if allow_poly else (False,)
+        for use_poly in poly_choices:
             for alpha in (0.05, 0.25, 1.0, 4.0):
                 sq_errs: List[float] = []
                 for gid in unique_groups:
@@ -321,9 +324,15 @@ class IndependentXYRidgeCalibrator:
         self.input_dim = int(arr.shape[1])
         keys = [f"{round(float(x), 3)}_{round(float(y), 3)}" for x, y in Y]
         _, groups = np.unique(keys, return_inverse=True)
+        unique_targets = int(len(np.unique(groups)))
+        poly_allowed = (unique_targets >= 9) if self.allow_poly is None else bool(self.allow_poly)
 
-        self.poly_x, self.alpha_x = self._select_axis_hyperparams(arr, Y[:, 0], groups, default_alpha=self.alpha_x)
-        self.poly_y, self.alpha_y = self._select_axis_hyperparams(arr, Y[:, 1], groups, default_alpha=self.alpha_y)
+        self.poly_x, self.alpha_x = self._select_axis_hyperparams(
+            arr, Y[:, 0], groups, default_alpha=self.alpha_x, allow_poly=poly_allowed
+        )
+        self.poly_y, self.alpha_y = self._select_axis_hyperparams(
+            arr, Y[:, 1], groups, default_alpha=self.alpha_y, allow_poly=poly_allowed
+        )
 
         X_lin = self._design(arr, use_poly=False, fit=True)
         X_poly = self._design(arr, use_poly=True, fit=True)
@@ -460,7 +469,7 @@ class VerticalCompensatedRidgeCalibrator:
         if len(uniq) >= 4:
             best_ax, best_mx = self.alpha_x, float("inf")
             best_ay, best_my = self.alpha_y, float("inf")
-            for alpha in (0.10, 0.25, 0.65, 1.5, 4.0):
+            for alpha in (0.05, 0.15, 0.35, 0.85, 2.0):
                 ex, ey = [], []
                 for g in uniq:
                     tr, va = grp != g, grp == g
@@ -1144,7 +1153,17 @@ def evaluate_calibration_layout_matrix(
 ) -> Dict[str, Any]:
     """Compute strict per-layout approvals, weak regions, and safest accessible recommendation."""
     best_m: CursorEvaluationMetrics = comp_result["best_metrics"]
-    continuous_ok = (comp_result.get("recommended_mode") == "CONTINUOUS_CURSOR")
+    gt_arr = np.asarray(val_xy, dtype=np.float32)
+    preds_val = calibrator.predict(np.asarray(val_features, dtype=np.float32)) if len(val_features) else np.empty((0, 2), dtype=np.float32)
+    has_2d_gt = bool(
+        len(gt_arr) > 0
+        and np.any(gt_arr[:, 0] < 0.45)
+        and np.any(gt_arr[:, 0] > 0.55)
+        and np.any(gt_arr[:, 1] < 0.45)
+        and np.any(gt_arr[:, 1] > 0.55)
+    )
+    has_2d_pred = bool(len(preds_val) > 0 and float(np.std(preds_val[:, 1])) >= 0.03)
+    continuous_ok = (comp_result.get("recommended_mode") == "CONTINUOUS_CURSOR") and has_2d_gt and has_2d_pred
     _, q_ok, quad_acc = evaluate_four_quadrant_reliability(calibrator, val_features, val_xy)
     h_acc, h_rmse, h_ok = evaluate_horizontal_only_reliability(calibrator, val_features, val_xy)
     p9_acc, p9_rmse, p9_ok = evaluate_paginated9_reliability(

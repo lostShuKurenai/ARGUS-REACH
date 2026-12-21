@@ -27,9 +27,11 @@ from src.gaze.screen_calibration import (
     evaluate_calibration_layout_matrix,
     evaluate_screen_calibrator,
     get_screen_calibration_targets,
+    select_weak_region_recalibration_targets,
     validate_calibration_diversity,
 )
 from src.gaze.v4_release import V4_PREPROCESSING
+from src.runtime.four_card_validator import DEFAULT_VALIDATION_TARGETS, FourCardInteractiveValidator
 from src.runtime.sticky_focus import StickyTargetRect
 from src.runtime.unified_app import ArgusUnifiedApp
 
@@ -137,6 +139,28 @@ class LiveGazeController:
         self._last_dwell_ts_s: Optional[float] = None
         self._release_required_from: Optional[str] = None
         self.diagnostic_2d_mode: bool = False
+        self.val4 = FourCardInteractiveValidator(visits_per_quadrant=10)
+
+    def start_4card_validation(self, *, visits_per_quadrant: int = 10) -> bool:
+        """Start non-dispatching randomized 4-Card accuracy validation (requires fitted calibrator)."""
+        if self.calibrator is None:
+            return False
+        self.app.set_drive_armed(False)
+        if hasattr(self.app, "hardware_bridge"):
+            self.app.hardware_bridge.disarm()
+        self.diagnostic_2d_mode = False
+        self.cal_state.active = False
+        self.app.gaze_boundary.reset()
+        self.app.sticky_focus.reset()
+        self.reset_dwell()
+        self.val4.start(now_s=time.monotonic(), visits_per_quadrant=visits_per_quadrant)
+        return True
+
+    def cancel_4card_validation(self) -> None:
+        self.val4.cancel()
+        self.app.gaze_boundary.reset()
+        self.app.sticky_focus.reset()
+        self.reset_dwell()
 
     def set_diagnostic_2d_mode(self, enabled: bool) -> bool:
         """Enable or disable temporary non-dispatching unconstrained 2D diagnostic mode."""
@@ -239,6 +263,8 @@ class LiveGazeController:
 
     def start_calibration(self, mode: str = "full_16") -> None:
         """Start genuine live calibration in the patient Canvas coordinate system."""
+        if self.val4.active:
+            self.cancel_4card_validation()
         self.reset_dwell()
         self.app.sticky_focus.reset()
         self._fit_feats.clear()
@@ -252,19 +278,31 @@ class LiveGazeController:
         self._cal_rejects = 0
         self._prev_vec = None
 
+        c_pts = {
+            "NEUTRAL_CENTER": (0.50, 0.50),
+            "TOP_LEFT": (0.25, 0.25),
+            "TOP_RIGHT": (0.75, 0.25),
+            "BOTTOM_LEFT": (0.25, 0.75),
+            "BOTTOM_RIGHT": (0.75, 0.75),
+        }
         if mode == "horizontal":
             self._fit_targets = list(HORIZONTAL_FIT_TARGETS)
             self._val_targets = list(HORIZONTAL_VAL_TARGETS)
             needed = 8
+        elif mode == "weak_regions":
+            weak_pts = list(select_weak_region_recalibration_targets(self.cal_state.result_weak_regions))
+            anchor_pts = [
+                (name, *c_pts[name])
+                for name in ("TOP_LEFT", "TOP_RIGHT", "BOTTOM_LEFT", "BOTTOM_RIGHT")
+            ]
+            self._fit_targets = weak_pts + anchor_pts
+            self._val_targets = [
+                (name, *c_pts[name])
+                for name in ("TOP_LEFT", "BOTTOM_RIGHT", "TOP_RIGHT", "BOTTOM_LEFT", "NEUTRAL_CENTER")
+            ]
+            needed = 6
         elif mode in ("four_target", "four_card"):
             mode = "four_target"
-            c_pts = {
-                "NEUTRAL_CENTER": (0.50, 0.50),
-                "TOP_LEFT": (0.25, 0.28),
-                "TOP_RIGHT": (0.75, 0.28),
-                "BOTTOM_LEFT": (0.25, 0.72),
-                "BOTTOM_RIGHT": (0.75, 0.72),
-            }
             self._fit_targets = [
                 (name, *c_pts[name])
                 for name in (
@@ -429,10 +467,13 @@ class LiveGazeController:
         self.app.latency_profiler.record("screen_mapping_ms", (time.perf_counter() - t_m0) * 1000.0)
 
         raw_xy = (max(0.0, min(1.0, cal_xy[0])), max(0.0, min(1.0, cal_xy[1])))
+        if cal_xy[1] <= 0.01 or cal_xy[1] >= 0.99:
+            self.last_failure_reason = f"y_saturated({cal_xy[1]:.2f})"
         t_flt0 = time.perf_counter()
         if self.app.gaze_boundary.filter_profile != self.app.settings.filter_profile:
             self.app.gaze_boundary.set_filter_profile(self.app.settings.filter_profile)
-        horiz_lock = (not self.diagnostic_2d_mode) and (
+        val4_active = self.val4.active
+        horiz_lock = (not self.diagnostic_2d_mode) and (not val4_active) and (
             self.app.settings.active_layout in ("reach_horizontal", "horizontal2", "guided4")
         )
         if horiz_lock != self.app.gaze_boundary.config.horizontal_only:
@@ -467,7 +508,7 @@ class LiveGazeController:
             )
 
         t_i0 = time.perf_counter()
-        eff_targets = () if self.diagnostic_2d_mode else targets
+        eff_targets = DEFAULT_VALIDATION_TARGETS if val4_active else (() if self.diagnostic_2d_mode else targets)
         snap = self.app.sticky_focus.update(
             valid=True,
             timestamp_s=cf.timestamp_s,
@@ -479,7 +520,7 @@ class LiveGazeController:
         self.app.latency_profiler.record("target_interaction_ms", (time.perf_counter() - t_i0) * 1000.0)
 
         # Confirmation release check: require leaving prior target side before dwelling on Confirm/Cancel
-        if confirming and self._release_required_from is not None:
+        if confirming and (not val4_active) and self._release_required_from is not None:
             if snap.active_target is None or snap.active_target != self._release_required_from:
                 self._release_required_from = None
 
@@ -488,15 +529,15 @@ class LiveGazeController:
         dt = 0.033 if self._last_dwell_ts_s is None else max(0.0, min(0.20, cf.timestamp_s - self._last_dwell_ts_s))
         self._last_dwell_ts_s = cf.timestamp_s
 
-        if (not self.diagnostic_2d_mode) and snap.active_target is not None and (not confirming or self._release_required_from is None):
+        if (not self.diagnostic_2d_mode) and snap.active_target is not None and (val4_active or not confirming or self._release_required_from is None):
             if snap.active_target == self._dwell_target:
                 self._dwell_elapsed_s += dt
             else:
                 self._dwell_target = snap.active_target
                 self._dwell_elapsed_s = 0.0
-            self.app.patient_ui.hovered_label = self._dwell_target
-            self.app.patient_ui.dwell_elapsed_s = self._dwell_elapsed_s
-            dwell_req = max(0.5, float(self.app.settings.dwell_seconds))
+            self.app.patient_ui.hovered_label = None if val4_active else self._dwell_target
+            self.app.patient_ui.dwell_elapsed_s = 0.0 if val4_active else self._dwell_elapsed_s
+            dwell_req = 1.2 if val4_active else max(0.5, float(self.app.settings.dwell_seconds))
             dwell_prog = min(1.0, self._dwell_elapsed_s / dwell_req)
             if self._dwell_elapsed_s >= dwell_req:
                 trigger_label = self._dwell_target
@@ -504,6 +545,19 @@ class LiveGazeController:
         else:
             self.reset_dwell()
             self.app.patient_ui.hovered_label = None
+
+        if val4_active:
+            reset_needed, _rep = self.val4.step(
+                now_s=cf.timestamp_s,
+                calibrated_xy=cal_xy,
+                filtered_xy=snap.filtered_xy,
+                active_target=snap.active_target,
+                trigger_label=trigger_label,
+            )
+            if reset_needed:
+                self.reset_dwell()
+                self.app.sticky_focus.reset()
+            trigger_label = None  # Never dispatch caregiver requests during validation mode
 
         return LiveGazeFrameState(
             face_detected=True,
@@ -722,6 +776,12 @@ class LiveGazeController:
                 return
 
             rec_mode = metrics.recommended_mode
+            if not layout_matrix["continuous_2d_approved"] and rec_mode == "CONTINUOUS_CURSOR":
+                rec_mode = (
+                    "DISCRETE_4_QUADRANT"
+                    if layout_matrix["focus4_approved"]
+                    else ("HORIZONTAL_ONLY" if layout_matrix["horizontal2_approved"] else "DIAGNOSTIC_ONLY")
+                )
             if rec_mode == "DIAGNOSTIC_ONLY" and layout_matrix["horizontal2_approved"]:
                 rec_mode = "HORIZONTAL_ONLY"
             elif rec_mode == "DIAGNOSTIC_ONLY" and layout_matrix["focus4_approved"]:
@@ -825,7 +885,7 @@ class LiveGazeController:
                 preprocessing_version=V4_PREPROCESSING,
             )
             if loaded is not None:
-                if self.cal_state.mode in ("four_target", "full_16") and layout_matrix.get("focus4_approved") and self.app.settings.requested_layout == "guided4":
+                if self.cal_state.mode in ("four_target", "full_16", "weak_regions") and layout_matrix.get("focus4_approved") and self.app.settings.requested_layout == "guided4":
                     self.app.settings.requested_layout = "reach3"
                 self._apply_loaded_profile(loaded)
             self.cal_state.result_state = "QUALIFIED"

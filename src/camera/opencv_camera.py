@@ -29,6 +29,7 @@ class OpenCVCamera(CameraSource):
         *,
         camera_device: Optional[str] = None,
         preferred_name_hint: Optional[str] = None,
+        prefer_external: bool = True,
         reconnect_interval_s: float = 1.0,
     ) -> None:
         if width <= 0 or height <= 0:
@@ -47,6 +48,7 @@ class OpenCVCamera(CameraSource):
         self.camera_index = camera_index
         self.camera_device = camera_device
         self.preferred_name_hint = preferred_name_hint
+        self.prefer_external = bool(prefer_external)
         self.device: Optional[CameraDevice] = None
         self._reconnect_interval_s = max(0.2, reconnect_interval_s)
         self._retry_at = 0.0
@@ -150,6 +152,7 @@ class OpenCVCamera(CameraSource):
                         self.camera_index,
                         self.camera_device,
                         preferred_name_hint=self.preferred_name_hint,
+                        prefer_external=self.prefer_external,
                     )
             cap = self._create_capture()
             if cap is None or not cap.isOpened():
